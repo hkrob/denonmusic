@@ -122,8 +122,8 @@ notification (including after the app's task is swiped away).
   track rows don't have it yet. Per-folder retry inside `LibraryIndexer` and incremental
   search-index persistence are both
   deliberately deferred until a report needs them (see the 2026-10-02 entry).
-- Screenshots for the README are not yet in the repo. See "Emulator and screenshots" below for the
-  recipe and the blocker that stopped the capture on 2026-10-06.
+- README screenshots (Browse, Now Playing, Queue, AVR) are in `docs/screenshots/` as of 2026-11-19.
+  See "Emulator and screenshots" below for the recipe and what was left out on purpose.
 
 ### Building here
 
