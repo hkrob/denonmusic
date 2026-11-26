@@ -141,7 +141,7 @@ java -version                          # 17 or newer
 
 ### Emulator and screenshots
 
-Use an emulator for anything version-specific (see CLAUDE.md). What worked here, 2026-10-06:
+Use an emulator for anything version-specific (see the `android-emulator` skill). What worked here, 2026-10-06:
 
 ```sh
 export ANDROID_HOME=/opt/android-sdk

@@ -15,8 +15,9 @@ SMB-hosted music through a Denon AVR-X4500H. It is released and in use - treat c
 to shipping software.
 
 Read these first, in order:
-  1. CLAUDE.md - the invariant, the build, and the protocol and Android facts that have already
-     cost real debugging time. Don't re-derive them.
+  1. CLAUDE.md - the invariant. The build, protocol and Android facts that have already cost real
+     debugging time are in `.agents/skills/` (denonmusic-build, heos-avr-protocol,
+     denonmusic-release). Don't re-derive them.
   2. docs/local-setup.md - the "Where the work stands" section at the top, including the
      "Picking this up on a different machine" table in it.
 
@@ -35,7 +36,7 @@ Then verify the environment before relying on it, and tell me what you find:
 
 Two notes about tooling:
   - git may refuse the checkout ("dubious ownership") and has no identity or HTTPS credentials
-    here; CLAUDE.md, under "Environment hazards", has the per-command environment settings that
+    here; the `sandbox-git` skill (`~/.claude/skills/`) has the per-command environment settings that
     avoid editing global config.
   - An emulator is the right tool for anything version-specific. The physical test phone is old
     and cannot reach most modern Android behaviour; assuming otherwise has cost releases before.
