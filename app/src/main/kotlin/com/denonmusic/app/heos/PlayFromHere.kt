@@ -18,11 +18,12 @@ import com.denonmusic.heos.QueueTarget
 object PlayFromHere {
 
     /**
-     * A ceiling on how many tracks one play-from-here queues. Pacing costs a few hundred ms per track
-     * before anything plays, so a tap on the first row of a library-wide flat listing would otherwise
-     * sit silent for minutes. The rest is a "play all" away.
+     * A ceiling on how many tracks one play-from-here queues. Pacing cost about 2 s per track before
+     * anything played - 20 tracks from a Plex DLNA album took 40 s on the real receiver, 2026-11-29 -
+     * so this keeps the silent wait under two minutes even on a library-wide flat listing. The rest
+     * is a "play all" away.
      */
-    const val MAX_TRACKS = 100
+    const val MAX_TRACKS = 50
 
     /**
      * Slices [items] - one complete browse level - from the track whose mid is [startMid].

@@ -288,8 +288,8 @@ class BrowseViewModel @Inject constructor(
      * Replaces the queue with [item] and every track after it in this folder, then plays - see
      * [PlayFromHere]. [index] is the row the user long-pressed, used only as a hint.
      *
-     * Playback starts after the last track is queued, a few hundred ms each, so the count is shown
-     * as it goes rather than leaving a silent pause that looks like nothing happened.
+     * Playback starts after the last track is queued, about 2 s each on the real receiver, so the
+     * count is shown as it goes rather than leaving a silent pause that looks like nothing happened.
      */
     fun playFromHere(item: BrowseItem, index: Int) {
         val client = session.heosClient ?: return
