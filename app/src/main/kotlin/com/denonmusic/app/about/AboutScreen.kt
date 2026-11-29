@@ -55,8 +55,8 @@ import java.util.Locale
 private val CHANGELOG = listOf(
     "0.1.34" to listOf(
         "New: \"Play from here\". Long-press a track in Browse or a playlist and the receiver " +
-            "plays it and everything after it. Tracks are queued one by one first (a few seconds " +
-            "per ten tracks), with a count shown while it works; up to 50 at a time.",
+            "plays it and everything after it. Tracks are queued one by one first (about 20 seconds " +
+            "for ten tracks), with a count shown while it works; up to 50 at a time.",
         "The LAN control web page has it too: the ▶… button on each track.",
         "Fixed: after Play All on a multi-part folder, the Queue screen could take 20 seconds or " +
             "more to load. The app now waits for the receiver to take in each part before sending " +
