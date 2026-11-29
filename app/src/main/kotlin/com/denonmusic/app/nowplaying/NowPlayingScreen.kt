@@ -95,7 +95,9 @@ fun NowPlayingScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("N O W   P L A Y I N G", style = Winamp.titleStyle) },
+                // One space between the words, not three, and one line: with the lyrics button
+                // beside the playlist one, the wider spelling wrapped its last letter onto a second line.
+                title = { Text("N O W  P L A Y I N G", style = Winamp.titleStyle, maxLines = 1, softWrap = false) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Winamp.Green)

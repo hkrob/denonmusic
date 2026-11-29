@@ -32,7 +32,8 @@ sealed interface LyricsOutcome {
  * the user has switched it on and Plex had nothing synced. Never touches the receiver or the audio.
  *
  * Results, "nothing found" included, are kept in a small in-memory cache keyed on the track *and*
- * the LRCLIB setting, so switching LRCLIB on retries a track Plex missed. Not persisted: a Room
+ * the settings that decide where to look - the LRCLIB switch and the Plex server and token - so
+ * switching LRCLIB on, or setting Plex up, retries a track that was missed before. Not persisted: a Room
  * table would put the search index and browse cache behind a schema migration for little gain.
  */
 @Singleton
@@ -41,9 +42,10 @@ class LyricsRepository @Inject constructor(
     private val lrclib: LrclibClient,
 ) {
     private val cacheLock = Mutex()
-    private val cache = object : LinkedHashMap<Pair<LyricsTrack, Boolean>, LyricsOutcome>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<LyricsTrack, Boolean>, LyricsOutcome>) =
-            size > CACHE_SIZE
+    private data class CacheKey(val track: LyricsTrack, val lrclibOn: Boolean, val plexUrl: String?, val plexTokenHash: Int)
+
+    private val cache = object : LinkedHashMap<CacheKey, LyricsOutcome>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, LyricsOutcome>) = size > CACHE_SIZE
     }
     private var plexSectionKey: Pair<String, String>? = null
 
@@ -55,7 +57,7 @@ class LyricsRepository @Inject constructor(
     suspend fun lookup(track: LyricsTrack, durationMillis: suspend () -> Long?): LyricsOutcome {
         val current = settings.settings.first()
         val lrclibOn = current.lrclibEnabled
-        val key = track to lrclibOn
+        val key = CacheKey(track, lrclibOn, current.plexBaseUrl, current.plexToken.hashCode())
         cacheLock.withLock { cache[key] }?.let { return it }
 
         val failures = mutableListOf<String>()
