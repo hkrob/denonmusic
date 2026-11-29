@@ -174,6 +174,7 @@ curl -H "X-Lan-Control-Token: $TOKEN" -X POST 'http://<phone-ip>:8901/volume?lev
 | `POST /volume?level=`, `/mute?on=` | Volume |
 | `GET /browse?sid=&cid=` | One level of the HEOS-indexed library; stateless, items carry their own ids |
 | `POST /browse/queue`, `/browse/playall` | Queue one item, or walk a whole subtree and queue all of it |
+| `POST /browse/playfrom?sid=&cid=&mid=` | Replace the queue with a track and every track after it at that level, then play |
 | `GET /smb`, `POST /smb/play`, `/smb/queue` | The SMB fallback browser - works even with the receiver off |
 | `POST /power`, `/soundmode`, `/input`, `/bitperfect` | Direct AVR control |
 | `GET /progress` | Live progress of whatever folder-wide scan or queue walk is running |

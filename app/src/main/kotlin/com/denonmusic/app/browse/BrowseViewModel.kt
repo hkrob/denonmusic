@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.bridge.BridgeQueueController
 import com.denonmusic.app.bridge.BridgeQueueItem
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.heos.PlayFromHere
 import com.denonmusic.data.browse.BrowseStackEntity
 import com.denonmusic.data.settings.SettingsRepository
 import com.denonmusic.heos.AddCriteria
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -279,6 +281,44 @@ class BrowseViewModel @Inject constructor(
                     val parts = if (targets.size == 1) "" else " (${targets.size} parts)"
                     _uiState.value = _uiState.value.copy(message = "${action.label}: ${current.displayName}$parts")
                 }
+        }
+    }
+
+    /**
+     * Replaces the queue with [item] and every track after it in this folder, then plays - see
+     * [PlayFromHere]. [index] is the row the user long-pressed, used only as a hint.
+     *
+     * Playback starts after the last track is queued, a few hundred ms each, so the count is shown
+     * as it goes rather than leaving a silent pause that looks like nothing happened.
+     */
+    fun playFromHere(item: BrowseItem, index: Int) {
+        val client = session.heosClient ?: return
+        val current = _uiState.value.breadcrumb.lastOrNull() ?: return
+        val mid = item.mid ?: return
+        viewModelScope.launch {
+            val playerId = session.resolvePid() ?: run {
+                _uiState.update { it.copy(message = "No HEOS player found") }
+                return@launch
+            }
+            val targets = runCatching { PlayFromHere.fromLevel(client, current.sid, current.cid, mid, index) }
+                .getOrElse { e ->
+                    _uiState.update { it.copy(message = e.message ?: "Couldn't read this folder") }
+                    return@launch
+                }
+            if (targets.isEmpty()) {
+                _uiState.update { it.copy(message = "${item.name} is no longer in this folder") }
+                return@launch
+            }
+            runCatching {
+                playbackStarter.addAll(client, playerId, targets, AddCriteria.ReplaceAndPlay) { done ->
+                    if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(message = e.message ?: "Queue action failed") }
+            }.onSuccess {
+                val rest = if (targets.size > 1) " and ${targets.size - 1} after it" else ""
+                _uiState.update { it.copy(message = "Playing from here: ${item.name}$rest") }
+            }
         }
     }
 

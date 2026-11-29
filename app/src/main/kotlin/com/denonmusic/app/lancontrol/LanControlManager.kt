@@ -5,6 +5,7 @@ import com.denonmusic.app.bridge.BridgeQueueController
 import com.denonmusic.app.bridge.BridgeQueueItem
 import com.denonmusic.app.browse.SourceRepository
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.heos.PlayFromHere
 import com.denonmusic.app.media.MediaInfoRepository
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.avr.BitPerfectPolicy
@@ -190,6 +191,7 @@ class LanControlManager @Inject constructor(
             "GET" to "/browse" -> browseResponse(client, request)
             "POST" to "/browse/queue" -> browseQueueResponse(client, pid, request)
             "POST" to "/browse/playall" -> browsePlayAllResponse(client, pid, request)
+            "POST" to "/browse/playfrom" -> browsePlayFromResponse(client, pid, request)
             else -> LanControlResponse.notFound()
         }
     }
@@ -362,6 +364,33 @@ class LanControlManager @Inject constructor(
         beginProgress("Queuing 0/${targets.size}…")
         try {
             playbackStarter.addAll(client, pid, targets, criteria) { done ->
+                bumpProgress("Queuing $done/${targets.size}…")
+            }
+        } finally {
+            endProgress()
+        }
+        return LanControlResponse.ok("""{"ok":true,"queued":${targets.size}}""")
+    }
+
+    /**
+     * The app's long-press "Play from here", for the web UI: replaces the queue with track `mid` and
+     * every track after it at level `sid`/`cid`, then plays. `cid` is the *level's* - absent at a
+     * source's root - not the track's own, since it is the level that gets re-read; see
+     * [PlayFromHere.fromLevel] for why it is re-read at all. `index` is where the client saw the
+     * track, as a hint for a level holding the same track twice.
+     */
+    private suspend fun browsePlayFromResponse(client: HeosClient, pid: String, request: LanControlRequest): LanControlResponse {
+        val sid = request.query["sid"] ?: return LanControlResponse(400, """{"error":"missing 'sid'"}""")
+        val mid = request.query["mid"] ?: return LanControlResponse(400, """{"error":"missing 'mid'"}""")
+        val cid = request.query["cid"]
+        val index = request.query["index"]?.toIntOrNull() ?: -1
+        val targets = runCatching { PlayFromHere.fromLevel(client, sid, cid, mid, index) }.getOrElse { e ->
+            return LanControlResponse(500, """{"error":${jsonString(e.message ?: "couldn't read this level")}}""")
+        }
+        if (targets.isEmpty()) return LanControlResponse(404, """{"error":"that track is no longer at this level"}""")
+        beginProgress("Queuing 0/${targets.size}…")
+        try {
+            playbackStarter.addAll(client, pid, targets, AddCriteria.ReplaceAndPlay) { done ->
                 bumpProgress("Queuing $done/${targets.size}…")
             }
         } finally {

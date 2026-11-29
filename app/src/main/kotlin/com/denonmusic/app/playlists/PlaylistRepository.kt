@@ -1,5 +1,6 @@
 package com.denonmusic.app.playlists
 
+import com.denonmusic.app.heos.PlayFromHere
 import com.denonmusic.data.search.SearchIndexDao
 import com.denonmusic.data.search.SearchIndexEntity
 import com.denonmusic.data.settings.SettingsRepository
@@ -49,6 +50,14 @@ private fun SearchIndexEntity.toQueueTarget() = QueueTarget(queueSid, queueCid, 
 
 data class ResolvedPlaylist(val playlist: PlexPlaylist, val tracks: List<ResolvedTrack>) {
     val matchedTargets: List<QueueTarget> get() = tracks.filterIsInstance<ResolvedTrack.Matched>().map { it.target }
+
+    /**
+     * "Play from here": the row at [index] and every matched row after it, in playlist order. Skips
+     * what PLAY ALL skips (ambiguous and unmatched rows) and is capped as Browse's is - see
+     * [PlayFromHere.MAX_TRACKS] for why.
+     */
+    fun matchedTargetsFrom(index: Int): List<QueueTarget> =
+        tracks.drop(index).filterIsInstance<ResolvedTrack.Matched>().map { it.target }.take(PlayFromHere.MAX_TRACKS)
 }
 
 /**

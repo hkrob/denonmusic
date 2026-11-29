@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
@@ -157,8 +158,13 @@ fun BrowseScreen(viewModel: BrowseViewModel = hiltViewModel()) {
                 val scope = rememberCoroutineScope()
                 Row(modifier = Modifier.weight(1f)) {
                     LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-                        items(state.items) { item ->
-                            BrowseRow(item = item, onOpen = { viewModel.open(item) }, onAction = { viewModel.queue(item, it) })
+                        itemsIndexed(state.items) { index, item ->
+                            BrowseRow(
+                                item = item,
+                                onOpen = { viewModel.open(item) },
+                                onAction = { viewModel.queue(item, it) },
+                                onPlayFromHere = { viewModel.playFromHere(item, index) },
+                            )
                         }
                     }
                     // sid 1024 (the only queueable source) answered browse/get_search_criteria with an
@@ -326,7 +332,7 @@ private fun Breadcrumb(names: List<String>, onClick: (Int) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BrowseRow(item: BrowseItem, onOpen: () -> Unit, onAction: (QueueAction) -> Unit) {
+private fun BrowseRow(item: BrowseItem, onOpen: () -> Unit, onAction: (QueueAction) -> Unit, onPlayFromHere: () -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -366,6 +372,17 @@ private fun BrowseRow(item: BrowseItem, onOpen: () -> Unit, onAction: (QueueActi
                     onClick = {
                         menuExpanded = false
                         onAction(action)
+                    },
+                )
+            }
+            // Not a QueueAction: those map 1:1 onto one add's `aid`, and this is a whole sequence of
+            // them. A folder's row has no "after it" of its own to start from, so tracks only.
+            if (item.isTrack) {
+                DropdownMenuItem(
+                    text = { Text("Play from here") },
+                    onClick = {
+                        menuExpanded = false
+                        onPlayFromHere()
                     },
                 )
             }
