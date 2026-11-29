@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -44,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.denonmusic.app.lyrics.LyricsPanel
+import com.denonmusic.app.lyrics.LyricsViewModel
 import com.denonmusic.app.media.ChainIntegrity
 import com.denonmusic.app.media.ChainIntegrityResult
 import com.denonmusic.app.player.PlayerUiState
@@ -63,8 +67,13 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NowPlayingScreen(playerViewModel: PlayerViewModel, onBack: () -> Unit) {
+fun NowPlayingScreen(
+    playerViewModel: PlayerViewModel,
+    onBack: () -> Unit,
+    lyricsViewModel: LyricsViewModel = hiltViewModel(),
+) {
     val state by playerViewModel.uiState.collectAsState()
+    val lyrics by lyricsViewModel.uiState.collectAsState()
     val playlistPicker by playerViewModel.playlistPicker.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -93,6 +102,16 @@ fun NowPlayingScreen(playerViewModel: PlayerViewModel, onBack: () -> Unit) {
                     }
                 },
                 actions = {
+                    // Not offered for the SMB bridge: its "title" is a file name, nothing to look up.
+                    if (!state.isBridgeModeActive && state.nowPlaying != null) {
+                        IconButton(onClick = lyricsViewModel::toggle) {
+                            Icon(
+                                Icons.Filled.Lyrics,
+                                contentDescription = if (lyrics.visible) "Hide lyrics" else "Show lyrics",
+                                tint = if (lyrics.visible) Winamp.Amber else Winamp.Green,
+                            )
+                        }
+                    }
                     // No artist/album to match a bridge-mode track against Plex with - see
                     // startAddCurrentTrackToPlaylist's own doc - so the action isn't offered at all
                     // rather than failing every time it's tapped.
@@ -162,12 +181,22 @@ fun NowPlayingScreen(playerViewModel: PlayerViewModel, onBack: () -> Unit) {
                 }
             } else {
                 val np = state.nowPlaying
-                Box(modifier = Modifier.size(220.dp).bevel().padding(bottom = 16.dp)) {
-                    RemoteArtwork(
-                        url = np?.imageUrl,
-                        contentDescription = "Album art",
-                        modifier = Modifier.fillMaxSize(),
+                if (lyrics.visible) {
+                    LyricsPanel(
+                        state = lyrics,
+                        progress = state.progress,
+                        isPlaying = state.playState == PlayState.Play,
+                        onRetry = lyricsViewModel::retry,
+                        modifier = Modifier.fillMaxWidth().height(320.dp).padding(bottom = 16.dp),
                     )
+                } else {
+                    Box(modifier = Modifier.size(220.dp).bevel().padding(bottom = 16.dp)) {
+                        RemoteArtwork(
+                            url = np?.imageUrl,
+                            contentDescription = "Album art",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
                 Text(
                     np?.song?.takeIf { it.isNotBlank() } ?: "NO TRACK",

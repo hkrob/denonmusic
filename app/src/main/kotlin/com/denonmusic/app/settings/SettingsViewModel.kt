@@ -120,6 +120,8 @@ class SettingsViewModel @Inject constructor(
 
     fun setKeepScreenOn(enabled: Boolean) = viewModelScope.launch { settings.setKeepScreenOn(enabled) }
 
+    fun setLrclibEnabled(enabled: Boolean) = viewModelScope.launch { settings.setLrclibEnabled(enabled) }
+
     fun setAutoDim(enabled: Boolean, afterSeconds: Int, brightnessPercent: Int) =
         viewModelScope.launch { settings.setAutoDim(enabled, afterSeconds, brightnessPercent) }
 

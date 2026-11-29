@@ -143,6 +143,20 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                 Text("SAVE PLEX SETTINGS", style = Winamp.labelStyle, color = Winamp.Amber)
             }
 
+            SectionLabel("LYRICS", modifier = Modifier.padding(top = 24.dp))
+            Text(
+                "Now Playing's lyrics come from your Plex server first. Switch this on to also look " +
+                    "them up on lrclib.net, a free online lyrics database - that sends it the playing " +
+                    "track's artist, title and album. Most tracks Plex has no lyrics for are found there.",
+                style = Winamp.smallStyle,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SwitchRow(
+                label = "Look up lyrics on LRCLIB",
+                checked = state.lrclibEnabled,
+                onCheckedChange = viewModel::setLrclibEnabled,
+            )
+
             SectionLabel("DISPLAY", modifier = Modifier.padding(top = 24.dp))
             SwitchRow(
                 label = "Keep screen on",

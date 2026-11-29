@@ -6,7 +6,11 @@ import com.denonmusic.app.bridge.BridgeQueueItem
 import com.denonmusic.app.browse.SourceRepository
 import com.denonmusic.app.heos.HeosPlaybackStarter
 import com.denonmusic.app.heos.PlayFromHere
+import com.denonmusic.app.lyrics.LyricsOutcome
+import com.denonmusic.app.lyrics.LyricsRepository
+import com.denonmusic.app.lyrics.LyricsTrack
 import com.denonmusic.app.media.MediaInfoRepository
+import com.denonmusic.app.player.PlayerStateTracker
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.avr.BitPerfectPolicy
 import com.denonmusic.avr.SoundMode
@@ -67,6 +71,9 @@ class LanControlManager @Inject constructor(
     private val bridgeQueueController: BridgeQueueController,
     private val playbackStarter: HeosPlaybackStarter,
     private val bitPerfectPolicyController: BitPerfectPolicyController,
+    private val lyricsRepository: LyricsRepository,
+    // Lazy: PlayerStateTracker itself depends on this class. Only read for the playing track's length.
+    private val playerStateTracker: dagger.Lazy<PlayerStateTracker>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var started = false
@@ -164,6 +171,7 @@ class LanControlManager @Inject constructor(
 
         return when (request.method to request.path) {
             "GET" to "/status" -> statusResponse(client, pid)
+            "GET" to "/lyrics" -> lyricsResponse(client, pid)
             "GET" to "/queue" -> queueResponse(client, pid)
             "POST" to "/play" -> ok { client.setPlayState(pid, PlayState.Play) }
             "POST" to "/pause" -> ok { client.setPlayState(pid, PlayState.Pause) }
@@ -194,6 +202,42 @@ class LanControlManager @Inject constructor(
             "POST" to "/browse/playfrom" -> browsePlayFromResponse(client, pid, request)
             else -> LanControlResponse.notFound()
         }
+    }
+
+    /**
+     * The playing track's lyrics, from the same sources and cache as the app's Now Playing - so
+     * LRCLIB is asked only if the user switched it on in the app. Lines carry their time when the
+     * lyrics are synced. HEOS has no "how long is this track" query, so the length LRCLIB matches on
+     * comes from the app's own player state when it is tracking one, else only from Plex.
+     */
+    private suspend fun lyricsResponse(client: HeosClient, pid: String): LanControlResponse {
+        val np = runCatching { client.getNowPlaying(pid) }.getOrNull()
+        val title = np?.song?.trim().orEmpty()
+        val artist = np?.artist?.trim().orEmpty()
+        if (bridgeQueueController.state.value.currentItem != null ||
+            title.isEmpty() ||
+            artist.isEmpty() ||
+            (np?.type != null && np.type != "song")
+        ) {
+            return LanControlResponse.ok("""{"status":"nothing"}""")
+        }
+        val track = LyricsTrack(title = title, artist = artist, album = np?.album?.trim()?.takeIf { it.isNotEmpty() })
+        val outcome = lyricsRepository.lookup(track) {
+            playerStateTracker.get().state.value.progress.durationMillis.takeIf { it > 0 }
+        }
+        val body = when (outcome) {
+            is LyricsOutcome.Found -> {
+                val lines = outcome.lyrics.lines.joinToString(",") { line ->
+                    """{"t":${line.timeMillis ?: "null"},"text":${jsonString(line.text)}}"""
+                }
+                """{"status":"found","source":${jsonString(outcome.lyrics.source.label)},""" +
+                    """"synced":${outcome.lyrics.isSynced},"credit":${jsonString(outcome.lyrics.credit)},"lines":[$lines]}"""
+            }
+            LyricsOutcome.Instrumental -> """{"status":"instrumental"}"""
+            is LyricsOutcome.None -> """{"status":"none","triedLrclib":${outcome.triedLrclib}}"""
+            is LyricsOutcome.Failed -> """{"status":"failed","reason":${jsonString(outcome.reason)}}"""
+        }
+        return LanControlResponse.ok(body)
     }
 
     private suspend fun statusResponse(client: HeosClient, pid: String): LanControlResponse {
