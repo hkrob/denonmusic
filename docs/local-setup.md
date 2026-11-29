@@ -16,6 +16,12 @@ About tab's CHANGELOG is the authority for what each version changed.) All six p
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
+- **Unreleased, branch `claude/lyrics`** - Lyrics on Now Playing (a button swaps the artwork for
+  them) and a Lyrics card on the LAN web page (`GET /lyrics`). Plex first, then lrclib.net if the
+  user switches it on in Settings (off by default). Synced lyrics follow the sung line. Verified on
+  the emulator against the real receiver and Plex - LRCLIB's synced lyrics in the app and through
+  `/lyrics`, Plex's own through the Kotlin client - but **not** the moving highlight, which needs
+  playback. Detail in the dated entry at the end of this file.
 - **0.1.34** - "Play from here" (Browse, Playlists, LAN web UI `POST /browse/playfrom`), and the
   first release to carry the `claude/server` work below: the sessions moved into the core modules
   and paced multi-part queueing. Play from here was run against the real receiver; the paced Play
@@ -1480,3 +1486,31 @@ play-from-here went from 100 to 50 tracks because of that figure.
 emulator, not tapped, to avoid replacing a queue someone was listening to); the Playlists version;
 Play All with the new pacing from the app. The debug build did connect, browse and report now
 playing against the receiver through the moved `HeosSession`/`AvrSession`.
+
+## Lyrics (2026-11-29, branch `claude/lyrics`)
+
+**Coverage**, 30 random tracks of the 23,528 in Plex: Plex had lyrics for 7, LRCLIB for 27 (17
+synced) - every Plex hit was also on LRCLIB. LRCLIB's 27 includes a few records that only say
+"instrumental". Plex's lyrics come from LyricFind and are often timed: an `lrc` stream beside a
+`txt` one, on some copies of a track and not others.
+
+**Plex facts found on the way.** A track's lyrics are `streamType` 4 streams on
+`/library/metadata/{ratingKey}`; the stream's key read raw (`Accept: */*`) is LRC or plain text,
+while asking for JSON 404'd on a `txt` stream. A listed stream can stop being served: Hot Wit U's
+read fine, then 404'd an hour later while still listed - so a 404 skips to the next stream or copy.
+On a compilation, `grandparentTitle` is "Various Artists" and the performer is in `originalTitle`.
+
+**Matching.** Any copy of a duplicated track will do (exact title; artist matching the album artist
+or `originalTitle`), the playing album's copy first, up to three tried. LRCLIB `get` needs the
+length; straight after a track change the tracker can still hold the previous track's, so the app
+takes Plex's figure for a matched track, else the next progress report. LRCLIB search is trusted
+only with the same title and a length within 3 s - it offered a different "Missing You" for a
+compilation track. A remaster title ("Condition of the Heart (2025 Remaster)") matched LRCLIB as is.
+
+**Verified** (debug build on the emulator, receiver paused on "Puff, the Magic Dragon", Plex set up
+in the debug app, LRCLIB switched on for the check): Plex had none; LRCLIB's 29 synced lines showed
+in the panel and through `/lyrics`, the length coming from Plex's copy since a paused player sends no
+progress. Plex's own path through the real `PlexClient`: Norwegian Wood skipped a `txt`-only copy
+and found timed LRC with its LyricFind credit on the next. The web page's script passes
+`node --check`; Playlists still loads after the DTO change. **Not verified:** the highlight moving
+with playback, and the web page's card in a browser.

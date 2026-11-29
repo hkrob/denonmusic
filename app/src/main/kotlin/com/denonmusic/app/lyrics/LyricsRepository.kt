@@ -1,6 +1,7 @@
 package com.denonmusic.app.lyrics
 
 import com.denonmusic.data.settings.SettingsRepository
+import com.denonmusic.plex.PlexApiException
 import com.denonmusic.plex.PlexClient
 import com.denonmusic.plex.PlexLibraryTrack
 import kotlinx.coroutines.CancellationException
@@ -115,7 +116,14 @@ class LyricsRepository @Inject constructor(
         for (candidate in candidates.take(MAX_PLEX_CANDIDATES)) {
             val streams = client.lyricStreams(candidate.ratingKey).sortedByDescending { it.timed }
             for (stream in streams) {
-                val parsed = LrcParser.parse(client.lyricText(stream), LyricsSource.Plex) ?: continue
+                // Plex can go on listing a lyrics stream it no longer serves: one LyricFind stream
+                // read fine and then answered 404 an hour later (2026-11-29). Skip it, try the next.
+                val text = try {
+                    client.lyricText(stream)
+                } catch (e: PlexApiException) {
+                    if (e.statusCode == HTTP_NOT_FOUND) continue else throw e
+                }
+                val parsed = LrcParser.parse(text, LyricsSource.Plex) ?: continue
                 if (parsed.isSynced) return PlexResult(parsed, candidates.first().durationMs)
                 if (best == null) best = parsed
             }
@@ -127,12 +135,15 @@ class LyricsRepository @Inject constructor(
         if (durationSeconds != null) {
             lrclib.get(track.artist, track.title, track.album, durationSeconds)?.let { return it }
         }
+        // Without a length nothing from search can be trusted (see pickSearchResult), so don't send it.
+        if (durationSeconds == null) return null
         return LrclibClient.pickSearchResult(lrclib.search(track.artist, track.title), track.title, durationSeconds)
     }
 
     companion object {
         private const val CACHE_SIZE = 64
         private const val MAX_PLEX_CANDIDATES = 3
+        private const val HTTP_NOT_FOUND = 404
 
         /**
          * Plex tracks that are [track]: same title, and the artist matches either the album artist
