@@ -562,7 +562,7 @@ internal const val WEB_UI_HTML = """<!doctype html>
     var el = document.getElementById("browseList");
     if (!items.length) { el.textContent = "Nothing here."; return; }
     el.innerHTML = "";
-    items.forEach(function (item) {
+    items.forEach(function (item, index) {
       var row = document.createElement("div");
       row.className = "list-item";
       var meta = document.createElement("div");
@@ -593,7 +593,19 @@ internal const val WEB_UI_HTML = """<!doctype html>
         addBtn.onclick = function () {
           postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "AddToEnd" }));
         };
+        // Play this track and the rest of the folder after it. The level's own cid, not the
+        // track's: the server re-reads the level to find what comes after.
+        var fromBtn = document.createElement("button");
+        fromBtn.className = "small";
+        fromBtn.textContent = "▶…";
+        fromBtn.title = "Play from here";
+        fromBtn.onclick = function () {
+          withBusy(fromBtn, "Queuing…", function () {
+            return postQuery("/browse/playfrom", browseLevelParams(sid, cid, { mid: item.mid, index: index })).then(function () { selectTab("now"); refreshStatus(); });
+          });
+        };
         actions.appendChild(playBtn);
+        actions.appendChild(fromBtn);
         actions.appendChild(addBtn);
         row.appendChild(actions);
       }

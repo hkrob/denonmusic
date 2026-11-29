@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -102,7 +103,12 @@ fun PlaylistsScreen(viewModel: PlaylistsViewModel = hiltViewModel()) {
                 state.isLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Winamp.Green)
                 }
-                selected != null -> PlaylistDetail(selected, onPlayAll = viewModel::playAll, onQueueTrack = viewModel::queueTrack)
+                selected != null -> PlaylistDetail(
+                    selected,
+                    onPlayAll = viewModel::playAll,
+                    onQueueTrack = viewModel::queueTrack,
+                    onPlayFromHere = viewModel::playFromHere,
+                )
                 state.playlists.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "NO PLEX PLAYLISTS FOUND.\nSET THE PLEX SERVER ADDRESS AND TOKEN IN SETTINGS.",
@@ -139,6 +145,7 @@ private fun PlaylistDetail(
     resolved: ResolvedPlaylist,
     onPlayAll: (QueueAction) -> Unit,
     onQueueTrack: (PlexPlaylistItem, QueueTarget, QueueAction) -> Unit,
+    onPlayFromHere: (index: Int) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -170,14 +177,20 @@ private fun PlaylistDetail(
             }
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(resolved.tracks) { track -> PlaylistTrackRow(track, onQueueTrack) }
+            itemsIndexed(resolved.tracks) { index, track ->
+                PlaylistTrackRow(track, onQueueTrack, onPlayFromHere = { onPlayFromHere(index) })
+            }
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PlaylistTrackRow(track: ResolvedTrack, onQueueTrack: (PlexPlaylistItem, QueueTarget, QueueAction) -> Unit) {
+private fun PlaylistTrackRow(
+    track: ResolvedTrack,
+    onQueueTrack: (PlexPlaylistItem, QueueTarget, QueueAction) -> Unit,
+    onPlayFromHere: () -> Unit,
+) {
     var menuExpanded by remember { mutableStateOf(false) }
     val matched = track as? ResolvedTrack.Matched
     val ambiguous = track as? ResolvedTrack.Ambiguous
@@ -220,6 +233,15 @@ private fun PlaylistTrackRow(track: ResolvedTrack, onQueueTrack: (PlexPlaylistIt
                         },
                     )
                 }
+                // Matched rows only: an ambiguous row has no single track to start from, and the
+                // version picker below already plays one of its candidates on its own.
+                DropdownMenuItem(
+                    text = { Text("Play from here") },
+                    onClick = {
+                        menuExpanded = false
+                        onPlayFromHere()
+                    },
+                )
             }
         }
         if (ambiguous != null) {
