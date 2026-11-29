@@ -10,20 +10,24 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.33 (`versionCode` 34) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.34 (`versionCode` 35) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
-- **Unreleased, branch `claude/server`** - A headless control server (`:server`, see
+- **0.1.34** - "Play from here" (Browse, Playlists, LAN web UI `POST /browse/playfrom`), and the
+  first release to carry the `claude/server` work below: the sessions moved into the core modules
+  and paced multi-part queueing. Play from here was run against the real receiver; the paced Play
+  All in the app was not. Detail in the dated entry at the end of this file.
+- **Merged in 0.1.34, from branch `claude/server`** - A headless control server (`:server`, see
   [`server/README.md`](../server/README.md)) for Home Assistant and voice control, installed and
   running as a container on the Unraid host, and the move of `HeosSession`, `AvrSession` and the
   multi-part queue sequence from `:app` into the core modules so both share them. Every server
   route has been run against the real receiver. That found a receiver fault the app shares - a
   command arriving mid-ingest leaves `get_queue` taking 20 seconds - and `addAllToQueue` now paces
-  multi-part adds to avoid it, which changes the app's "play all" timing too. **The app has not been
-  run on a phone since either change** - it builds and its tests pass, nothing more. The Home
+  multi-part adds to avoid it, which changes the app's "play all" timing too. **Until 0.1.34 the app had
+  not been run since either change**; see that entry for what has been run since. The Home
   Assistant config and Ollama prompt have still never run. Detail in the two dated entries at the
   end of this file.
 - **0.1.33** - Security/robustness fix to the two small HTTP servers, found by a review pass rather
@@ -1456,3 +1460,23 @@ jacks") scored as a wrong artist. Both apostrophes now fold away, dotted initial
 **Not verified.** Any of this inside Home Assistant, or by voice: the utterances were typed, and a
 real speech recogniser will mishear differently. No `/intent` from this change reached the
 receiver; the queue code it calls is unchanged and was tested on hardware earlier today.
+
+## Play from here, and 0.1.34 (2026-11-29)
+
+Long-press a track in Browse or a playlist for "Play from here": the queue is replaced with that
+track and every track after it at the same level, then playback starts. Built on the paced
+`addAllToQueue` from `claude/server` - each track is its own single-track add, exactly the run that
+wedges `get_queue` unpaced - which is why this release merges that branch. Browse re-reads the
+whole level before slicing, since the listing on screen can still be arriving page by page. The
+LAN API gets `POST /browse/playfrom?sid=&cid=&mid=&index=`. Search has no "after it", so it's left out.
+
+**Measured on the receiver.** Via the LAN endpoint from the debug build on the emulator, receiver
+muted: "Around the World in a Day" (Plex DLNA, 22-track deluxe copy) from track 3 queued 20 tracks
+in 40 s - about 2 s per track, far slower than the few hundred ms assumed - then played the chosen
+`mid`. `get_queue` returned all 20 in album order in 0.1 s, so nothing wedged. The cap on one
+play-from-here went from 100 to 50 tracks because of that figure.
+
+**Not verified.** Tapping "Play from here" in the app itself (the menu item was seen on the
+emulator, not tapped, to avoid replacing a queue someone was listening to); the Playlists version;
+Play All with the new pacing from the app. The debug build did connect, browse and report now
+playing against the receiver through the moved `HeosSession`/`AvrSession`.

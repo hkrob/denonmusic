@@ -204,6 +204,8 @@ What the app does today:
   entry point where the wrong track could be added if playback moved on while the picker was open.)
 - **Seek** within the current track from the progress bar, the lock screen and Bluetooth/Android
   Auto controls (0.1.23, 0.1.24). Uses the receiver's UPnP transport, since HEOS has no seek command.
+- **Play from here** (0.1.34): long-press a track in Browse or a playlist to play it and everything
+  after it, through the real HEOS queue. Also a button in the LAN control web page.
 - **Hardware volume keys** control the receiver's volume while the app is open (0.1.22).
 - **AVR panel and bit-perfect policy** (see above), the SMB bridge fallback, and LAN control.
 
