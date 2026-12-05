@@ -79,6 +79,7 @@ class QueueBuildTest {
             "browse/add_to_queue" -> "add ${args["mid"]}"
             "player/clear_queue" -> "clear"
             "player/set_play_state" -> "play"
+            "player/get_queue" -> "settle"
             else -> null
         }
     }
@@ -99,8 +100,13 @@ class QueueBuildTest {
         assertTrue(first.await().exceptionOrNull() is QueueBuildSupersededException)
         val log = sent()
         val secondClear = log.lastIndexOf("clear")
-        assertEquals(listOf("clear", "add b1", "add b2", "play"), log.drop(secondClear), "full log: $log")
+        assertEquals(listOf("clear", "add b1", "add b2", "play"), log.drop(secondClear).filter { it != "settle" }, "full log: $log")
         assertEquals(1, log.count { it == "play" }, "the superseded build must never play: $log")
+        // The old build was let finish taking in its last add - a settle read after it - rather than
+        // cut off with the new clear_queue straight behind an add still being ingested.
+        val lastOldAdd = log.indexOfLast { it.startsWith("add a") }
+        assertTrue("settle" in log.subList(lastOldAdd, secondClear), "no settle between the old add and the new clear: $log")
+        assertEquals(listOf("add a1"), log.filter { it.startsWith("add a") }, "the old build stopped at its next checkpoint: $log")
     }
 
     @Test
@@ -113,7 +119,7 @@ class QueueBuildTest {
         starter.addAll(client, "1", targets("c1", "c2"), AddCriteria.AddToEnd)
         first.await()
 
-        assertEquals(listOf("clear", "add a1", "add a2", "play", "add c1", "add c2"), sent())
+        assertEquals(listOf("clear", "add a1", "add a2", "play", "add c1", "add c2"), sent().filter { it != "settle" })
     }
 
     @Test
@@ -126,7 +132,38 @@ class QueueBuildTest {
         caller.cancel()
         awaitSent("play")
 
-        assertEquals(listOf("clear", "add a1", "add a2", "add a3", "play"), sent())
+        assertEquals(listOf("clear", "add a1", "add a2", "add a3", "play"), sent().filter { it != "settle" })
+    }
+
+    @Test
+    fun `a newer replace drops work still waiting, not just the newest`() = runBlocking {
+        val starter = HeosPlaybackStarter { }
+        slowMids += listOf("a1", "a2")
+        val first = async { runCatching { starter.addAll(client, "1", targets("a1", "a2"), AddCriteria.ReplaceAndPlay) } }
+        awaitSent("add a1")
+        val append = async { runCatching { starter.addAll(client, "1", targets("c1"), AddCriteria.AddToEnd) } }
+        delay(100)
+
+        starter.addAll(client, "1", targets("b1", "b2"), AddCriteria.ReplaceAndPlay)
+
+        assertTrue(first.await().exceptionOrNull() is QueueBuildSupersededException)
+        assertTrue(append.await().exceptionOrNull() is QueueBuildSupersededException)
+        assertFalse("add c1" in sent(), "the dropped append must never reach the receiver: ${sent()}")
+    }
+
+    @Test
+    fun `play now during a build stops the build instead of being buried under it`() = runBlocking {
+        val starter = HeosPlaybackStarter { }
+        slowMids += listOf("a1", "a2", "a3")
+        val build = async { runCatching { starter.addAll(client, "1", targets("a1", "a2", "a3"), AddCriteria.ReplaceAndPlay) } }
+        awaitSent("add a1")
+
+        starter.addToQueue(client, "1", sid = "1024", cid = "album", mid = "now", criteria = AddCriteria.PlayNow)
+
+        assertTrue(build.await().exceptionOrNull() is QueueBuildSupersededException)
+        val log = sent().filter { it != "settle" }
+        assertEquals("add now", log.last(), "nothing from the build may follow the play-now add: $log")
+        assertFalse("play" in log, "the stopped build must not send its final play: $log")
     }
 
     @Test

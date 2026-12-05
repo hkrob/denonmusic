@@ -56,6 +56,78 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
         return result
     }
 
+    /**
+     * One queued piece of work: a single add, a multi-part build, or a jump within the queue. A
+     * running one is never cancelled - see [serialized] - only flagged, and it stops itself at the
+     * next point where the receiver has finished taking in what it was sent.
+     */
+    private class Work(val done: CompletableDeferred<Any?>) {
+        lateinit var job: Job
+
+        @Volatile var superseded = false
+    }
+
+    // Every command that changes the queue runs here: in a scope of the app's own rather than the
+    // caller's, and one at a time.
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val workLock = Mutex()
+    private val stateLock = Any()
+    private var running: Work? = null
+    private val waiting = mutableListOf<Work>()
+
+    /**
+     * Runs [action] once every earlier queue change has finished, and keeps it running if the caller
+     * goes away. Paced multi-part builds take a minute or more, which is what made both of these
+     * matter:
+     *
+     * - **One at a time.** Two interleaved builds - a second "play from here", or Play All alongside
+     *   one, from the app or the LAN API - mixed into one out-of-order queue, the second's
+     *   `clear_queue` landing among the first's adds; a single "play now" mid-build was buried under
+     *   the build's later adds and its final play. A command arriving while the receiver is still
+     *   taking in an add is also what wedges `get_queue` (see the heos-avr-protocol notes).
+     * - **Outliving the caller.** A replace clears the queue first and plays only after the last
+     *   add, so cancelling it part way - its screen going away - left a cleared, half-filled queue
+     *   and silence. Cancelling the caller now only stops it waiting.
+     *
+     * When [supersedes] (a replace, or "play now"), work still waiting is dropped and the running
+     * work is *flagged*, not cancelled: it stops at its next [checkpoint] - for a build, right after
+     * an add has settled - so the new work's first command never lands mid-ingest. Callers whose work
+     * was dropped or stopped get [QueueBuildSupersededException].
+     */
+    private suspend fun serialized(supersedes: Boolean, action: suspend (checkpoint: () -> Unit) -> Any?): Any? {
+        val work = Work(CompletableDeferred())
+        synchronized(stateLock) {
+            if (supersedes) {
+                running?.superseded = true
+                waiting.forEach { it.job.cancel() }
+                waiting.clear()
+            }
+            waiting += work
+            work.job = workScope.launch {
+                workLock.withLock {
+                    synchronized(stateLock) {
+                        waiting.remove(work)
+                        running = work
+                    }
+                    try {
+                        val checkpoint = { if (work.superseded) throw QueueBuildSupersededException() }
+                        work.done.complete(action(checkpoint))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        work.done.completeExceptionally(e)
+                    } finally {
+                        synchronized(stateLock) { if (running === work) running = null }
+                    }
+                }
+            }
+            // However the job ends - including dropped while still waiting, or before it ever ran -
+            // the caller must not be left waiting. A no-op once done is already complete.
+            work.job.invokeOnCompletion { work.done.completeExceptionally(QueueBuildSupersededException()) }
+        }
+        return work.done.await()
+    }
+
     suspend fun addToQueue(
         client: HeosClient,
         pid: String,
@@ -63,34 +135,24 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
         cid: String,
         mid: String?,
         criteria: AddCriteria,
-    ) = starting { client.addToQueue(pid = pid, sid = sid, cid = cid, mid = mid, criteria = criteria) }
-
-    // Every multi-part queue build, from any screen or the LAN API, runs here: in a scope of the
-    // app's own rather than the caller's, and one at a time.
-    private val buildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val buildLock = Mutex()
-    private val inFlightLock = Any()
-    private var inFlight: Pair<Job, CompletableDeferred<Unit>>? = null
+    ) {
+        val supersedes = criteria == AddCriteria.PlayNow || criteria == AddCriteria.ReplaceAndPlay
+        serialized(supersedes) {
+            starting { client.addToQueue(pid = pid, sid = sid, cid = cid, mid = mid, criteria = criteria) }
+        }
+    }
 
     /**
      * Queues a whole resolved subtree - see [addAllToQueue] in `:core:heos` for the sequencing, which
-     * lives there so the headless server inherits it rather than restating it.
+     * lives there so the headless server inherits it rather than restating it - one build at a time,
+     * see [serialized].
+     *
+     * The superseded check rides on [addAllToQueue]'s `onQueued`, which it calls only after each
+     * part has settled on the receiver, so a stopped build never leaves an add half taken in, and
+     * never sends its final play.
      *
      * The bridge queue is cleared once at the end rather than per part - clearing per part would just
      * re-clear an already-empty queue on every iteration after the first.
-     *
-     * A paced build can take a minute or more, so two things are guarded here:
-     *
-     * - **One build at a time.** Two interleaved builds - a second "play from here", or Play All
-     *   alongside one, from the app or the LAN API - mixed their tracks into one out-of-order queue,
-     *   the second's `clear_queue` landing in the middle of the first's adds. A new [AddCriteria.ReplaceAndPlay]
-     *   cancels the build in flight (its caller gets [QueueBuildSupersededException]) and starts once
-     *   that one has stopped; anything else waits its turn.
-     * - **It outlives the caller.** A replace clears the queue first and plays only after the last
-     *   add, so cancelling it part way - the screen that started it going away - left a cleared,
-     *   half-filled queue and silence. Cancelling the caller now only stops it waiting; the build
-     *   itself runs on. Commands carry sequence numbers (`HeosConnection`), so a superseded build's
-     *   late reply can't be taken for the next build's.
      */
     suspend fun addAll(
         client: HeosClient,
@@ -99,37 +161,18 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
         criteria: AddCriteria,
         onQueued: (completed: Int) -> Unit = {},
     ) {
-        val done = CompletableDeferred<Unit>()
-        synchronized(inFlightLock) {
-            if (criteria == AddCriteria.ReplaceAndPlay) {
-                inFlight?.let { (job, superseded) ->
-                    superseded.completeExceptionally(QueueBuildSupersededException())
-                    job.cancel()
+        serialized(supersedes = criteria == AddCriteria.ReplaceAndPlay) { checkpoint ->
+            starting {
+                client.addAllToQueue(pid, targets, criteria) { completed ->
+                    checkpoint()
+                    onQueued(completed)
                 }
-            }
-            val job = buildScope.launch {
-                buildLock.withLock {
-                    try {
-                        starting { client.addAllToQueue(pid, targets, criteria, onQueued) }
-                        done.complete(Unit)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        done.completeExceptionally(e)
-                    }
-                }
-            }
-            inFlight = job to done
-            // Whichever way the job ends - including cancelled while still waiting for the lock, or
-            // before it ever ran - the caller must not be left waiting.
-            job.invokeOnCompletion {
-                done.completeExceptionally(QueueBuildSupersededException())
-                synchronized(inFlightLock) { if (inFlight?.first === job) inFlight = null }
             }
         }
-        done.await()
     }
 
-    suspend fun playQueueItem(client: HeosClient, pid: String, qid: Int) =
-        starting { client.playQueueItem(pid, qid) }
+    /** Waits its turn like the rest but doesn't stop a build: the queue it jumps within is the build's. */
+    suspend fun playQueueItem(client: HeosClient, pid: String, qid: Int) {
+        serialized(supersedes = false) { starting { client.playQueueItem(pid, qid) } }
+    }
 }

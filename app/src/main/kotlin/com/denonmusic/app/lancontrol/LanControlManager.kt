@@ -152,7 +152,12 @@ class LanControlManager @Inject constructor(
             // Dispatched here rather than inside heosHandle on purpose: that gate requires a resolved
             // pid first, but a wedged pid resolution is exactly the failure this command recovers from.
             "POST" to "/reboot" -> rebootResponse()
-            else -> heosHandle(request)
+            else -> try {
+                heosHandle(request)
+            } catch (e: QueueBuildSupersededException) {
+                // Any queue-changing route: a newer request - from here or the app - took over.
+                LanControlResponse(409, """{"error":"replaced by a newer queue request"}""")
+            }
         }
     }
 
@@ -400,12 +405,8 @@ class LanControlManager @Inject constructor(
             val targets = slice.targets
             if (targets.isEmpty()) return LanControlResponse(404, """{"error":"that track is no longer at this level"}""")
             bumpProgress("Queuing 0/${targets.size}…")
-            try {
-                playbackStarter.addAll(client, pid, targets, AddCriteria.ReplaceAndPlay) { done ->
-                    bumpProgress("Queuing $done/${targets.size}…")
-                }
-            } catch (e: QueueBuildSupersededException) {
-                return LanControlResponse(409, """{"error":"replaced by a newer queue request"}""")
+            playbackStarter.addAll(client, pid, targets, AddCriteria.ReplaceAndPlay) { done ->
+                bumpProgress("Queuing $done/${targets.size}…")
             }
             return LanControlResponse.ok("""{"ok":true,"queued":${targets.size},"truncated":${slice.truncated}}""")
         } finally {
