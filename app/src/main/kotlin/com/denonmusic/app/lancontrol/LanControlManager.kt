@@ -6,6 +6,7 @@ import com.denonmusic.app.bridge.BridgeQueueItem
 import com.denonmusic.app.browse.SourceRepository
 import com.denonmusic.app.heos.HeosPlaybackStarter
 import com.denonmusic.app.heos.PlayFromHere
+import com.denonmusic.app.heos.QueueBuildSupersededException
 import com.denonmusic.app.media.MediaInfoRepository
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.avr.BitPerfectPolicy
@@ -22,6 +23,7 @@ import com.denonmusic.heos.QueueTargetResolver
 import com.denonmusic.smb.SmbCredentials
 import com.denonmusic.smb.SmbEntry
 import com.denonmusic.smb.SmbOverlay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -384,19 +386,31 @@ class LanControlManager @Inject constructor(
         val mid = request.query["mid"] ?: return LanControlResponse(400, """{"error":"missing 'mid'"}""")
         val cid = request.query["cid"]
         val index = request.query["index"]?.toIntOrNull() ?: -1
-        val targets = runCatching { PlayFromHere.fromLevel(client, sid, cid, mid, index) }.getOrElse { e ->
-            return LanControlResponse(500, """{"error":${jsonString(e.message ?: "couldn't read this level")}}""")
-        }
-        if (targets.isEmpty()) return LanControlResponse(404, """{"error":"that track is no longer at this level"}""")
-        beginProgress("Queuing 0/${targets.size}…")
+        // Progress from the start, not only once the first track is in: the folder read and the
+        // first paced add are seconds with nothing to show, which invited a second click.
+        beginProgress("Reading the folder…")
         try {
-            playbackStarter.addAll(client, pid, targets, AddCriteria.ReplaceAndPlay) { done ->
-                bumpProgress("Queuing $done/${targets.size}…")
+            val slice = try {
+                PlayFromHere.fromLevel(client, sid, cid, mid, index)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return LanControlResponse(500, """{"error":${jsonString(e.message ?: "couldn't read this level")}}""")
             }
+            val targets = slice.targets
+            if (targets.isEmpty()) return LanControlResponse(404, """{"error":"that track is no longer at this level"}""")
+            bumpProgress("Queuing 0/${targets.size}…")
+            try {
+                playbackStarter.addAll(client, pid, targets, AddCriteria.ReplaceAndPlay) { done ->
+                    bumpProgress("Queuing $done/${targets.size}…")
+                }
+            } catch (e: QueueBuildSupersededException) {
+                return LanControlResponse(409, """{"error":"replaced by a newer queue request"}""")
+            }
+            return LanControlResponse.ok("""{"ok":true,"queued":${targets.size},"truncated":${slice.truncated}}""")
         } finally {
             endProgress()
         }
-        return LanControlResponse.ok("""{"ok":true,"queued":${targets.size}}""")
     }
 
     private fun parseAddCriteria(request: LanControlRequest): AddCriteria? =

@@ -4,6 +4,15 @@ import com.denonmusic.heos.AddCriteria
 import com.denonmusic.heos.HeosClient
 import com.denonmusic.heos.QueueTarget
 import com.denonmusic.heos.addAllToQueue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -14,6 +23,9 @@ import javax.inject.Singleton
 fun interface BridgeQueueClearer {
     fun clear()
 }
+
+/** Thrown to a caller of [HeosPlaybackStarter.addAll] whose queue build a newer replace took over. */
+class QueueBuildSupersededException : RuntimeException("Replaced by a newer queue request")
 
 /**
  * Owns every "hand control of Now Playing back to real HEOS" action, so the rule that goes with them
@@ -53,12 +65,32 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
         criteria: AddCriteria,
     ) = starting { client.addToQueue(pid = pid, sid = sid, cid = cid, mid = mid, criteria = criteria) }
 
+    // Every multi-part queue build, from any screen or the LAN API, runs here: in a scope of the
+    // app's own rather than the caller's, and one at a time.
+    private val buildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val buildLock = Mutex()
+    private val inFlightLock = Any()
+    private var inFlight: Pair<Job, CompletableDeferred<Unit>>? = null
+
     /**
      * Queues a whole resolved subtree - see [addAllToQueue] in `:core:heos` for the sequencing, which
      * lives there so the headless server inherits it rather than restating it.
      *
      * The bridge queue is cleared once at the end rather than per part - clearing per part would just
      * re-clear an already-empty queue on every iteration after the first.
+     *
+     * A paced build can take a minute or more, so two things are guarded here:
+     *
+     * - **One build at a time.** Two interleaved builds - a second "play from here", or Play All
+     *   alongside one, from the app or the LAN API - mixed their tracks into one out-of-order queue,
+     *   the second's `clear_queue` landing in the middle of the first's adds. A new [AddCriteria.ReplaceAndPlay]
+     *   cancels the build in flight (its caller gets [QueueBuildSupersededException]) and starts once
+     *   that one has stopped; anything else waits its turn.
+     * - **It outlives the caller.** A replace clears the queue first and plays only after the last
+     *   add, so cancelling it part way - the screen that started it going away - left a cleared,
+     *   half-filled queue and silence. Cancelling the caller now only stops it waiting; the build
+     *   itself runs on. Commands carry sequence numbers (`HeosConnection`), so a superseded build's
+     *   late reply can't be taken for the next build's.
      */
     suspend fun addAll(
         client: HeosClient,
@@ -66,7 +98,37 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
         targets: List<QueueTarget>,
         criteria: AddCriteria,
         onQueued: (completed: Int) -> Unit = {},
-    ) = starting { client.addAllToQueue(pid, targets, criteria, onQueued) }
+    ) {
+        val done = CompletableDeferred<Unit>()
+        synchronized(inFlightLock) {
+            if (criteria == AddCriteria.ReplaceAndPlay) {
+                inFlight?.let { (job, superseded) ->
+                    superseded.completeExceptionally(QueueBuildSupersededException())
+                    job.cancel()
+                }
+            }
+            val job = buildScope.launch {
+                buildLock.withLock {
+                    try {
+                        starting { client.addAllToQueue(pid, targets, criteria, onQueued) }
+                        done.complete(Unit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        done.completeExceptionally(e)
+                    }
+                }
+            }
+            inFlight = job to done
+            // Whichever way the job ends - including cancelled while still waiting for the lock, or
+            // before it ever ran - the caller must not be left waiting.
+            job.invokeOnCompletion {
+                done.completeExceptionally(QueueBuildSupersededException())
+                synchronized(inFlightLock) { if (inFlight?.first === job) inFlight = null }
+            }
+        }
+        done.await()
+    }
 
     suspend fun playQueueItem(client: HeosClient, pid: String, qid: Int) =
         starting { client.playQueueItem(pid, qid) }

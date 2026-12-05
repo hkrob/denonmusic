@@ -133,6 +133,8 @@ dependencies {
     implementation(libs.androidx.media)
 
     testImplementation(kotlin("test"))
+    // The fake HEOS receiver core/heos tests use, for the queue-build tests here.
+    testImplementation(testFixtures(project(":core:heos")))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

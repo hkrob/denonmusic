@@ -140,7 +140,11 @@ class PlaylistRepositoryTest {
             ),
         )
 
-        assertEquals(listOf("2", "5"), resolved.matchedTargetsFrom(1).map { it.cid })
-        assertEquals(listOf("5"), resolved.matchedTargetsFrom(4).map { it.cid })
+        val fromTwo = resolved.matchedSliceFrom(1)
+        assertEquals(listOf("2", "5"), fromTwo.targets.map { it.cid })
+        assertEquals(2, fromTwo.skippedUnmatched, "the unmatched and the ambiguous row between them")
+        assertEquals(false, fromTwo.truncated)
+        assertEquals(listOf("5"), resolved.matchedSliceFrom(4).targets.map { it.cid })
+        assertEquals(0, resolved.matchedSliceFrom(4).skippedUnmatched)
     }
 }

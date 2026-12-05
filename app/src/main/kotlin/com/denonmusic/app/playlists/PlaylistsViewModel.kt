@@ -4,12 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.browse.QueueAction
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.heos.QueueBuildSupersededException
+import com.denonmusic.app.heos.playFromHereMessage
 import com.denonmusic.heos.AddCriteria
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.QueueTarget
 import com.denonmusic.plex.PlexPlaylist
 import com.denonmusic.plex.PlexPlaylistItem
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -156,29 +159,30 @@ class PlaylistsViewModel @Inject constructor(
     fun playFromHere(index: Int) {
         val resolved = _uiState.value.selected ?: return
         val start = resolved.tracks.getOrNull(index) ?: return
-        val targets = resolved.matchedTargetsFrom(index)
+        val slice = resolved.matchedSliceFrom(index)
+        val targets = slice.targets
         if (targets.isEmpty()) return
         val client = session.heosClient ?: return
+        _uiState.update { it.copy(message = "Starting from ${start.item.title}…") }
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
                 _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
-            runCatching {
+            _uiState.update { it.copy(message = "Queuing 0/${targets.size}…") }
+            try {
                 playbackStarter.addAll(client, playerId, targets, AddCriteria.ReplaceAndPlay) { done ->
                     if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
                 }
-            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(message = playFromHereMessage(start.item.title, targets.size, slice.truncated, slice.skippedUnmatched))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: QueueBuildSupersededException) {
+                // A newer request took over and reports for itself.
+            } catch (e: Exception) {
                 _uiState.update { it.copy(message = e.message ?: "Queue action failed") }
-            }.onSuccess {
-                // Rows skipped between here and the last one queued, not to the end of the playlist:
-                // past the cap, the rest were never in play.
-                val slice = resolved.tracks.drop(index)
-                val matchedRows = slice.indices.filter { slice[it] is ResolvedTrack.Matched }
-                val lastQueuedRow = matchedRows.getOrNull(targets.size - 1) ?: slice.lastIndex
-                val skipped = slice.take(lastQueuedRow + 1).count { it !is ResolvedTrack.Matched }
-                val note = if (skipped > 0) " ($skipped not matched, skipped)" else ""
-                _uiState.update { it.copy(message = "Playing from here: ${start.item.title}, ${targets.size} tracks$note") }
             }
         }
     }

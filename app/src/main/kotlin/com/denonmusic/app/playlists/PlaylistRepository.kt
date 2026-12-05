@@ -54,11 +54,23 @@ data class ResolvedPlaylist(val playlist: PlexPlaylist, val tracks: List<Resolve
     /**
      * "Play from here": the row at [index] and every matched row after it, in playlist order. Skips
      * what PLAY ALL skips (ambiguous and unmatched rows) and is capped as Browse's is - see
-     * [PlayFromHere.MAX_TRACKS] for why.
+     * [PlayFromHere.MAX_TRACKS] for why. [MatchedSlice.skippedUnmatched] counts the rows skipped
+     * between [index] and the last one queued, not to the end of a playlist the cap cut short.
      */
-    fun matchedTargetsFrom(index: Int): List<QueueTarget> =
-        tracks.drop(index).filterIsInstance<ResolvedTrack.Matched>().map { it.target }.take(PlayFromHere.MAX_TRACKS)
+    fun matchedSliceFrom(index: Int): MatchedSlice {
+        val rest = tracks.drop(index)
+        val matchedRows = rest.indices.filter { rest[it] is ResolvedTrack.Matched }
+        val taken = matchedRows.take(PlayFromHere.MAX_TRACKS)
+        val lastTakenRow = taken.lastOrNull() ?: return MatchedSlice(emptyList(), truncated = false, skippedUnmatched = 0)
+        return MatchedSlice(
+            targets = taken.map { (rest[it] as ResolvedTrack.Matched).target },
+            truncated = matchedRows.size > PlayFromHere.MAX_TRACKS,
+            skippedUnmatched = (lastTakenRow + 1) - taken.size,
+        )
+    }
 }
+
+data class MatchedSlice(val targets: List<QueueTarget>, val truncated: Boolean, val skippedUnmatched: Int)
 
 /**
  * Enough of a track (name/artist/album) to look it up in Plex's own library, for adding it to - or
