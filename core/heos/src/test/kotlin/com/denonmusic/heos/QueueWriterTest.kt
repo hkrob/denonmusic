@@ -25,6 +25,7 @@ class QueueWriterTest {
         server.onSuccess("browse/add_to_queue")
         server.onSuccess("player/clear_queue")
         server.onSuccess("player/set_play_state")
+        server.onSuccess("player/play_queue")
         queueCounts(26)
         connection = HeosConnection(server.host, server.port, commandTimeoutMillis = 5_000)
         client = HeosClient(connection)
@@ -36,14 +37,17 @@ class QueueWriterTest {
         server.close()
     }
 
-    /** Answers each `get_queue` with the next of [counts], repeating the last one for good. */
-    private fun queueCounts(vararg counts: Int) {
+    /**
+     * Answers each `get_queue` with the next of [counts], repeating the last one for good. A non-empty
+     * queue lists its first item as qid 1, unless [listItems] is false - a receiver that won't say.
+     */
+    private fun queueCounts(vararg counts: Int, listItems: Boolean = true) {
         var asked = 0
         server.on("player/get_queue") { line ->
             val count = counts[minOf(asked++, counts.lastIndex)]
             listOf(
                 """{"heos":{"command":"player/get_queue","result":"success","message":"pid=1&range=0,0&returned=1&count=$count""" +
-                    """&${HeosProtocol.SEQUENCE}=${FakeHeosServer.sequenceArgOf(line)}"},"payload":[]}""",
+                    """&${HeosProtocol.SEQUENCE}=${FakeHeosServer.sequenceArgOf(line)}"},"payload":${if (listItems && count > 0) FIRST_ITEM else "[]"}}""",
             )
         }
     }
@@ -55,6 +59,7 @@ class QueueWriterTest {
         when (path) {
             "browse/add_to_queue" -> "add cid=${args["cid"]} aid=${args["aid"]}"
             "player/set_play_state" -> "state ${args["state"]}"
+            "player/play_queue" -> "play_queue qid=${args["qid"]}"
             else -> path
         }
     }
@@ -73,10 +78,24 @@ class QueueWriterTest {
         )
 
         assertEquals(
-            listOf("player/clear_queue", "add cid=disc1 aid=3", "add cid=disc2 aid=3", "state play"),
+            listOf("player/clear_queue", "add cid=disc1 aid=3", "add cid=disc2 aid=3", "play_queue qid=1"),
             sent().filterNot { it == "player/get_queue" },
         )
         assertEquals(listOf(1, 2), completed)
+    }
+
+    @Test
+    fun `a replace falls back to set_play_state when the receiver won't list its queue`() = runBlocking {
+        queueCounts(13, 13, 26, 26, listItems = false)
+        connection.connect()
+
+        client.addAllToQueue(
+            pid = "1",
+            targets = listOf(QueueTarget("1024", "disc1", null), QueueTarget("1024", "disc2", null)),
+            criteria = AddCriteria.ReplaceAndPlay,
+        )
+
+        assertEquals("state play", sent().last())
     }
 
     @Test
@@ -98,7 +117,8 @@ class QueueWriterTest {
                 "player/clear_queue",
                 "add cid=disc1 aid=3", "player/get_queue", "player/get_queue", "player/get_queue",
                 "add cid=disc2 aid=3", "player/get_queue", "player/get_queue",
-                "state play",
+                // The play is play_queue of the first item, so the queue's head is read first.
+                "player/get_queue", "play_queue qid=1",
             ),
             sent(),
         )
@@ -171,5 +191,9 @@ class QueueWriterTest {
         )
 
         assertEquals(listOf("add cid=a aid=2", "add cid=b aid=3"), sent().filterNot { it == "player/get_queue" })
+    }
+
+    private companion object {
+        const val FIRST_ITEM = """[{"qid":1,"mid":"m1","song":"one","album":"a","artist":"b"}]"""
     }
 }

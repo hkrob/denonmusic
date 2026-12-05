@@ -46,7 +46,21 @@ suspend fun HeosClient.addAllToQueue(
 
     // Best-effort: a queue that was built correctly should not be reported as a failure just
     // because the receiver would not start (powered off, or on another input).
-    if (replacing) runCatching { setPlayState(pid, PlayState.Play) }
+    if (replacing) runCatching { playFirstInQueue(pid) }
+}
+
+/**
+ * Starts the queue at its first item by `play_queue` - not `set_play_state play`, which the receiver
+ * accepts with "success" and then ignores when the player is stopped: a queue built from scratch
+ * has no current track for "play" to resume. Measured on the AVR-X4500H (2026-12-05) from a powered-
+ * on, stopped player with an 11-track queue just built: `set_play_state play` left it stopped, sent
+ * by the app and again by hand; `play_queue qid=1` started it. Earlier tests only passed because the
+ * receiver was already playing, so the play state carried across the clear. A receiver that won't
+ * name its first queue item still gets the old command.
+ */
+private suspend fun HeosClient.playFirstInQueue(pid: String) {
+    val first = runCatching { getQueue(pid, 0, 0).firstOrNull()?.qid }.getOrNull()
+    if (first != null) playQueueItem(pid, first) else setPlayState(pid, PlayState.Play)
 }
 
 /**
