@@ -10,13 +10,20 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.34 (`versionCode` 35) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.35 (`versionCode` 36) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
-- **Unreleased, branch `claude/lyrics`** - Lyrics on Now Playing (a button swaps the artwork for
+- **0.1.35** - Lyrics (below), and fixes to play from here from a `/code-review` pass: one queue
+  build at a time, a newer replace stopping an older one at a settled point (LAN API answers 409 to
+  the replaced request), paged folder reads, and a truncation note. Also the fix for a rebuilt queue
+  not starting from a stopped player - `play_queue` of the first item instead of `set_play_state
+  play`, which the receiver accepts and ignores. Overlap and start verified muted on the real
+  receiver; the Browse old-folder and still-loading paths have no test. Detail in the dated entry
+  at the end of this file.
+- **0.1.35, from branch `claude/lyrics`** - Lyrics on Now Playing (a button swaps the artwork for
   them) and a Lyrics card on the LAN web page (`GET /lyrics`). Plex first, then lrclib.net if the
   user switches it on in Settings (off by default). Synced lyrics follow the sung line. Verified on
   the emulator against the real receiver and Plex - LRCLIB's synced lyrics in the app and through
@@ -1487,7 +1494,7 @@ emulator, not tapped, to avoid replacing a queue someone was listening to); the 
 Play All with the new pacing from the app. The debug build did connect, browse and report now
 playing against the receiver through the moved `HeosSession`/`AvrSession`.
 
-## Lyrics (2026-11-29, branch `claude/lyrics`)
+## Lyrics (2026-11-29, released in 0.1.35)
 
 **Coverage**, 30 random tracks of the 23,528 in Plex: Plex had lyrics for 7, LRCLIB for 27 (17
 synced) - every Plex hit was also on LRCLIB. LRCLIB's 27 includes a few records that only say
@@ -1514,3 +1521,27 @@ progress. Plex's own path through the real `PlexClient`: Norwegian Wood skipped 
 and found timed LRC with its LyricFind credit on the next. The web page's script passes
 `node --check`; Playlists still loads after the DTO change. **Not verified:** the highlight moving
 with playback, and the web page's card in a browser.
+
+## Play from here fixes, and why a rebuilt queue sometimes never started (2026-12-05, 0.1.35)
+
+A `/code-review` of 0.1.34 found seven problems: a second play from here could interleave with the
+first, cancelling a build mid-ingest could send `clear_queue` into the receiver's ingest window (the
+20 s `get_queue` wedge), single adds bypassed any ordering, a 500-row folder was read whole before
+anything was queued, and the 50-track cap was silent. `HeosPlaybackStarter` now runs queue work one
+at a time in its own scope; a newer replace flags the running build, which stops after its current
+part has settled and never sends its play, and drops anything waiting. The LAN API returns 409 to the
+replaced request.
+
+**Measured on the receiver, muted:** play from here, then again 5 s later from a later track. The
+first answered 409 after 5.4 s, the second queued exactly its 11 tracks in order in 14.4 s, and
+`get_queue` read in 0.08 s after. But playback did **not** start: from a *stopped* player,
+`set_play_state play` after a clear-and-append is accepted with success and ignored - the fresh
+queue has no current track. `play_queue qid=1` started it. Every earlier test began with the receiver
+already playing, which hid this. `addAllToQueue` now reads the queue head and uses `play_queue`,
+falling back to `set_play_state`. Re-run: it started on the first track.
+
+**Unexplained, both runs:** the receiver unmuted itself the moment playback started, and later went
+to standby on the TV input, with the app force-stopped. Setting MV49 and standby was followed within
+seconds by MV43.5. Something else drives the receiver (TV over HDMI-CEC or Home Assistant are the
+suspects); not investigated further. A muted test is therefore not a guarantee of silence here.
+

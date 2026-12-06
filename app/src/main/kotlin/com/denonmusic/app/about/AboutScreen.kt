@@ -53,6 +53,18 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
+    "0.1.35" to listOf(
+        "New: lyrics on Now Playing. Tap the lyrics button to swap the artwork for the words, with " +
+            "the line being sung highlighted when the lyrics are synced. They come from your Plex " +
+            "server; switch on \"Look up lyrics on LRCLIB\" in Settings to also search lrclib.net " +
+            "(this sends the track's title, artist and album to it).",
+        "The LAN control web page shows lyrics too.",
+        "Fixed: \"Play from here\" and Play All on a multi-part folder could queue everything and " +
+            "then not start playing if the receiver was stopped.",
+        "Fixed: starting \"Play from here\" again before the first one finished could mix the two " +
+            "into one queue. The newer one now replaces the older cleanly.",
+        "\"Play from here\" starts sooner on big folders, and says so when it stops at 50 tracks.",
+    ),
     "0.1.34" to listOf(
         "New: \"Play from here\". Long-press a track in Browse or a playlist and the receiver " +
             "plays it and everything after it. Tracks are queued one by one first (about 20 seconds " +
