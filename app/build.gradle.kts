@@ -103,6 +103,8 @@ dependencies {
     implementation(project(":core:smb"))
     implementation(project(":core:plex"))
     implementation(project(":core:data"))
+    // Already on the classpath through the core modules; declared for LrclibClient's own JSON.
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -104,9 +104,31 @@ class PlexClient(private val baseUrl: String, private val token: String) {
         return response.mediaContainer.metadata.mapNotNull { dto ->
             val ratingKey = dto.ratingKey ?: return@mapNotNull null
             val dtoTitle = dto.title ?: return@mapNotNull null
-            PlexLibraryTrack(ratingKey = ratingKey, title = dtoTitle, artist = dto.grandparentTitle, album = dto.parentTitle)
+            PlexLibraryTrack(
+                ratingKey = ratingKey,
+                title = dtoTitle,
+                artist = dto.grandparentTitle,
+                album = dto.parentTitle,
+                trackArtist = dto.originalTitle,
+                durationMs = dto.duration,
+            )
         }
     }
+
+    /** The lyrics streams on track [ratingKey], if any - empty for most of a typical library. */
+    suspend fun lyricStreams(ratingKey: String): List<PlexLyricStream> {
+        val response = request<PlexResponse>("GET", "/library/metadata/$ratingKey")
+        return response.mediaContainer.metadata.flatMap { it.media }.flatMap { it.parts }.flatMap { it.streams }
+            .filter { it.streamType == LYRICS_STREAM_TYPE && it.key != null }
+            .map { PlexLyricStream(key = it.key!!, codec = it.codec, timed = it.timed == "1", provider = it.provider) }
+    }
+
+    /**
+     * A lyrics stream's own text: LRC for a timed stream, plain lines otherwise. Read raw rather
+     * than as JSON - asked for JSON, Plex answered one `txt` stream with a 404 that the raw read of
+     * the same key served fine (2026-11-29).
+     */
+    suspend fun lyricText(stream: PlexLyricStream): String = requestText("GET", stream.key)
 
     /**
      * Adds every one of [itemRatingKeys] to [playlistRatingKey] in a single call - confirmed live
@@ -145,14 +167,17 @@ class PlexClient(private val baseUrl: String, private val token: String) {
     private fun metadataUri(machineId: String, ratingKeys: List<String>) =
         "server://$machineId/com.plexapp.plugins.library/library/metadata/${ratingKeys.joinToString(",")}"
 
-    private suspend inline fun <reified T> request(method: String, path: String): T = withContext(Dispatchers.IO) {
+    private suspend inline fun <reified T> request(method: String, path: String): T =
+        json.decodeFromString(requestText(method, path, accept = "application/json"))
+
+    private suspend fun requestText(method: String, path: String, accept: String = "*/*"): String = withContext(Dispatchers.IO) {
         val url = URL(baseUrl.trimEnd('/') + path)
         val connection = url.openConnection() as HttpURLConnection
         connection.requestMethod = method
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
         connection.setRequestProperty("X-Plex-Token", token)
-        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("Accept", accept)
         // Identifies this app in Plex's own UI (its "devices" list under an account), not a security
         // boundary - one fixed value per app is the normal thing for a client to send, same as every
         // other third-party Plex client does.
@@ -163,7 +188,7 @@ class PlexClient(private val baseUrl: String, private val token: String) {
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (status !in 200..299) throw PlexApiException("Plex returned HTTP $status for $path", status)
-            json.decodeFromString(body)
+            body
         } finally {
             connection.disconnect()
         }
@@ -173,6 +198,7 @@ class PlexClient(private val baseUrl: String, private val token: String) {
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 15_000
         const val CLIENT_IDENTIFIER = "denonmusic-android"
+        const val LYRICS_STREAM_TYPE = 4
         val json = Json { ignoreUnknownKeys = true }
     }
 }
