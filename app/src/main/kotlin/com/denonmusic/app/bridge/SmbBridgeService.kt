@@ -9,6 +9,7 @@ import com.denonmusic.smb.SmbOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.UUID
@@ -50,20 +51,31 @@ class SmbBridgeService @Inject constructor(
 
     private val server: SmbBridgeServer by lazy { SmbBridgeServer(::resource) }
 
-    /** Null when SMB credentials aren't configured yet, or the path doesn't resolve to a real file. */
-    suspend fun urlFor(path: String): String? {
-        val overlay = currentOverlay() ?: return null
+    /**
+     * The URL the receiver can fetch [path] from.
+     *
+     * @throws BridgeUnavailableException with a message fit to show the user, for every reason the
+     * bridge can't serve this file. These used to be a bare null, which [BridgeQueueController]
+     * could only answer by silently doing nothing.
+     */
+    suspend fun urlFor(path: String): String {
+        val overlay = currentOverlay() ?: throw BridgeUnavailableException("SMB share isn't set up in Settings")
+        // Before anything is opened or registered: without an address the receiver can reach, no
+        // URL can come of this, and a resource registered first would sit in the map unused.
+        val ip = localLanAddress() ?: throw BridgeUnavailableException("Phone isn't on a local network")
         // jcifs-ng blocks on real socket I/O; this must never run on the caller's dispatcher (Main,
         // via viewModelScope) or Android throws NetworkOnMainThreadException.
         val resource = withContext(Dispatchers.IO) {
             runCatching { overlay.openBridgeResource(path) }.getOrNull()
-        } ?: return null
+        } ?: throw BridgeUnavailableException("Couldn't open ${path.substringAfterLast('/')}")
 
-        if (!server.isRunning) server.start()
+        try {
+            if (!server.isRunning) server.start()
+        } catch (e: IOException) {
+            throw BridgeUnavailableException("Couldn't start the bridge server: ${e.message ?: e}")
+        }
         val token = UUID.randomUUID().toString()
         register(token, resource)
-
-        val ip = localLanAddress() ?: return null
         return "http://$ip:${server.port}/$token"
     }
 
@@ -101,3 +113,6 @@ class SmbBridgeService @Inject constructor(
         const val MAX_LIVE_TOKENS = 8
     }
 }
+
+/** Why the bridge can't serve a file, worded for the user. */
+class BridgeUnavailableException(message: String) : Exception(message)

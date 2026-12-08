@@ -3,10 +3,12 @@ package com.denonmusic.app.bridge
 import com.denonmusic.app.heos.HeosConnectionState
 import com.denonmusic.app.heos.HeosSession
 import com.denonmusic.heos.RepeatMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,13 +146,27 @@ class BridgeQueueController @Inject constructor(
     private fun playCurrent() {
         playJob?.cancel()
         val item = _state.value.currentItem ?: return
+        // Cleared up front so a retry that fails the same way is still a change anyone watching sees.
+        _state.update { it.copy(error = null) }
         playJob = scope.launch {
-            val playerId = heosSession.resolvePid() ?: return@launch
-            // urlFor starts the bridge server on first use, and a failed bind there is an
-            // IOException with nothing above this launch to catch it.
-            val url = runCatching { smbBridgeService.urlFor(item.path) }.getOrNull() ?: return@launch
+            val playerId = heosSession.resolvePid() ?: return@launch fail(item, "No HEOS player found")
+            // Every way this can fail leaves the receiver silent, so each one is reported rather than
+            // swallowed: the queue has already moved to this item, and without a message the user
+            // just sees a track that never starts.
+            val url = try {
+                smbBridgeService.urlFor(item.path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch fail(item, e.message ?: "Bridge failed")
+            }
             currentTrackStartedAtMs = System.currentTimeMillis()
-            runCatching { heosSession.heosClient?.playStream(playerId, url) }
+            val played = runCatching { heosSession.heosClient?.playStream(playerId, url) ?: error("Not connected to HEOS") }
+            played.exceptionOrNull()?.let { e ->
+                // runCatching also catches this job being cancelled for the next track, which is no failure.
+                ensureActive()
+                return@launch fail(item, e.message ?: "Couldn't start the stream")
+            }
 
             val formatInfo = runCatching { smbBridgeService.formatInfoFor(item.path) }.getOrNull()
             val artwork = runCatching { smbBridgeService.artworkFor(item.path) }.getOrNull()
@@ -159,6 +175,10 @@ class BridgeQueueController @Inject constructor(
                 if (it.currentItem == item) it.copy(currentFormatInfo = formatInfo, currentArtwork = artwork) else it
             }
         }
+    }
+
+    private fun fail(item: BridgeQueueItem, reason: String) {
+        _state.update { if (it.currentItem == item) it.copy(error = "Can't play ${item.displayName}: $reason") else it }
     }
 
     private companion object {

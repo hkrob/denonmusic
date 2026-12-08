@@ -131,6 +131,28 @@ class SmbBridgeServerTest {
     }
 
     @Test
+    fun `connections past one host's share are turned away at accept`() {
+        val s = startServer("x".toByteArray())
+        val held = List(8) { Socket("127.0.0.1", s.port) }
+        try {
+            Socket("127.0.0.1", s.port).use { socket ->
+                socket.soTimeout = 5_000
+                assertEquals(-1, socket.getInputStream().read())
+            }
+        } finally {
+            held.forEach { it.close() }
+        }
+        // And the slots come back once those close - after the server threads notice, hence the retry.
+        val deadline = System.currentTimeMillis() + 5_000
+        var status = -1
+        while (status != 200 && System.currentTimeMillis() < deadline) {
+            status = runCatching { request(s.port, "/track").status }.getOrDefault(-1)
+            if (status != 200) Thread.sleep(50)
+        }
+        assertEquals(200, status)
+    }
+
+    @Test
     fun `an unknown token returns 404`() {
         val s = startServer("data".toByteArray())
 

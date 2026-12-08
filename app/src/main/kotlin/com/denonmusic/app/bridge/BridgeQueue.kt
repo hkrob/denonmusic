@@ -17,6 +17,8 @@ data class BridgeQueueState(
     val currentFormatInfo: AudioFormatInfo? = null,
     /** Populated asynchronously alongside [currentFormatInfo]; null while pending or if none found. */
     val currentArtwork: ByteArray? = null,
+    /** Why the current item isn't playing, for the user; cleared once a stream does start. */
+    val error: String? = null,
 ) {
     val currentItem: BridgeQueueItem? get() = items.getOrNull(currentIndex)
 }

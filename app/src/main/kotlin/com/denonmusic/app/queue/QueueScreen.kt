@@ -113,6 +113,16 @@ fun QueueScreen(playerViewModel: PlayerViewModel) {
     ) { padding ->
         if (bridgeMode) {
             LazyColumn(modifier = Modifier.fillMaxSize().background(Winamp.Background).padding(padding)) {
+                state.bridgeQueue.error?.let { error ->
+                    item(key = "bridge-error") {
+                        Text(
+                            error,
+                            style = Winamp.labelStyle,
+                            color = Winamp.Amber,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                }
                 itemsIndexed(state.bridgeQueue.items) { index, item ->
                     BridgeQueueRow(
                         item = item,

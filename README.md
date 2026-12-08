@@ -189,6 +189,8 @@ What the app does today:
   Auto controls (0.1.23, 0.1.24). Uses the receiver's UPnP transport, since HEOS has no seek command.
 - **Hardware volume keys** control the receiver's volume while the app is open (0.1.22).
 - **AVR panel and bit-perfect policy** (see above), the SMB bridge fallback, and LAN control.
+  (0.1.33 fixed a crash any LAN host could trigger in the LAN control server without the token, and
+  bounded the size, read time and concurrency of requests to both of the app's small HTTP servers.)
 
 Known gaps are recorded in [`docs/local-setup.md`](docs/local-setup.md) under "Where the work
 stands", not here, so this page stays accurate between releases.

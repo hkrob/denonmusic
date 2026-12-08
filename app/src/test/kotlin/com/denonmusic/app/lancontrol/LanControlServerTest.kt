@@ -39,6 +39,7 @@ class LanControlServerTest {
         method: String,
         path: String,
         tokenHeader: String? = "secret",
+        extraHeader: String? = null,
     ): HttpResponse {
         Socket("127.0.0.1", port).use { socket ->
             val out = socket.getOutputStream()
@@ -46,6 +47,7 @@ class LanControlServerTest {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: 127.0.0.1\r\n")
                 tokenHeader?.let { append("X-Lan-Control-Token: $it\r\n") }
+                extraHeader?.let { append("$it\r\n") }
                 append("\r\n")
             }
             out.write(requestText.toByteArray(Charsets.US_ASCII))
@@ -206,6 +208,41 @@ class LanControlServerTest {
         val response = request(s.port, "GET", "/status?pad=" + "a".repeat(64 * 1024))
 
         assertEquals(400, response.status)
+    }
+
+    @Test
+    fun `a bare CR in the request line is a 400, not two halves glued into a valid token`() {
+        var handlerCalled = false
+        val s = startServer(handle = { handlerCalled = true; LanControlResponse.ok("{}") })
+
+        val response = request(s.port, "GET", "/status?token=sec\rret", tokenHeader = null)
+
+        assertEquals(400, response.status)
+        assertTrue(!handlerCalled)
+    }
+
+    @Test
+    fun `an oversized header does not stop the web UI loading`() {
+        val s = startServer()
+
+        val response = request(s.port, "GET", "/", tokenHeader = null, extraHeader = "Cookie: " + "c".repeat(16 * 1024))
+
+        assertEquals(200, response.status)
+    }
+
+    @Test
+    fun `one host cannot hold more than its share of connections`() {
+        val s = startServer()
+        val held = List(8) { Socket("127.0.0.1", s.port) }
+        try {
+            Socket("127.0.0.1", s.port).use { socket ->
+                socket.soTimeout = 5_000
+                // Turned away at accept: closed with nothing written.
+                assertEquals(-1, socket.getInputStream().read())
+            }
+        } finally {
+            held.forEach { it.close() }
+        }
     }
 
     @Test

@@ -1,12 +1,13 @@
 package com.denonmusic.app.lancontrol
 
+import com.denonmusic.smb.ConnectionLimiter
 import com.denonmusic.smb.HttpRequestReader
 import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
-import java.util.concurrent.Semaphore
 import kotlin.concurrent.thread
 
 data class LanControlRequest(
@@ -39,7 +40,8 @@ data class LanControlResponse(val status: Int, val body: String) {
  *
  * **Everything up to that token check runs for anyone who can reach the port**, so none of it may
  * trust its input: a request is read through [HttpRequestReader]'s size limits and under
- * [readTimeoutMillis], at most [MAX_CLIENTS] are served at once, and [serve] lets no exception
+ * [readTimeoutMillis] and its overall deadline, at most [MAX_CLIENTS] are served at once and at most
+ * [MAX_CLIENTS_PER_ADDRESS] for any one host, and [serve] lets no exception
  * leave its thread. That last one is not tidiness. An exception escaping a plain thread ends the
  * whole process on Android, and a single `GET /status?x=%zz` used to do exactly that - with no
  * token, because the query string is decoded before the token is looked at.
@@ -50,7 +52,7 @@ class LanControlServer(
     private val readTimeoutMillis: Int = READ_TIMEOUT_MILLIS,
 ) : AutoCloseable {
 
-    private val clientSlots = Semaphore(MAX_CLIENTS)
+    private val limiter = ConnectionLimiter(MAX_CLIENTS, MAX_CLIENTS_PER_ADDRESS)
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
 
@@ -70,8 +72,10 @@ class LanControlServer(
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
                     // Thread-per-connection with no ceiling is a thread per socket anyone cares to
                     // open. Turning the surplus away costs a real client nothing: this API's own
-                    // traffic is a handful of short requests at a time.
-                    if (!clientSlots.tryAcquire()) {
+                    // traffic is a handful of short requests at a time. The per-address share is what
+                    // stops one host on the LAN from holding every slot and locking the rest out.
+                    val address = client.inetAddress
+                    if (!limiter.tryAcquire(address)) {
                         runCatching { client.close() }
                         continue
                     }
@@ -79,7 +83,7 @@ class LanControlServer(
                         try {
                             serve(client)
                         } finally {
-                            clientSlots.release()
+                            limiter.release(address)
                         }
                     }
                 }
@@ -99,6 +103,7 @@ class LanControlServer(
 
     private fun serve(socket: Socket) {
         socket.use {
+            val out = ResponseOutput(socket.getOutputStream())
             try {
                 // Bounds how long a client may take to *send* its request - without it a socket
                 // that connects and says nothing holds its thread for good. It does not cut a slow
@@ -106,32 +111,36 @@ class LanControlServer(
                 socket.soTimeout = readTimeoutMillis
                 val reader = HttpRequestReader(socket.getInputStream())
                 val requestLine = reader.readLine() ?: return
+                // Only the request line can make the request unusable. A bad header line is
+                // dropped by readHeaders, so a browser's oversized Cookie still gets the web UI.
+                val requestLineRejected = reader.lastLineRejected
                 val headers = reader.readHeaders()
-                val parsed = parseRequestLine(requestLine).takeUnless { reader.overflowed }
-                    ?: return respond(socket, LanControlResponse(400, """{"error":"bad request"}"""))
+                val parsed = parseRequestLine(requestLine).takeUnless { requestLineRejected }
+                    ?: return respond(out, LanControlResponse(400, """{"error":"bad request"}"""))
 
                 // The page itself carries no secrets and can't know the token before the user
                 // types it in, so it's served without auth - same as a login screen. Every API
                 // call it makes is still gated below like any other client.
                 if (parsed.method == "GET" && parsed.path == "/") {
-                    return respondHtml(socket, WEB_UI_HTML)
+                    return respondHtml(out, WEB_UI_HTML)
                 }
 
                 val presented = headers["x-lan-control-token"] ?: parsed.query["token"]
                 val expected = authToken()
                 if (expected.isNullOrEmpty() || presented == null || !constantTimeEquals(presented, expected)) {
-                    return respond(socket, LanControlResponse(401, """{"error":"unauthorized"}"""))
+                    return respond(out, LanControlResponse(401, """{"error":"unauthorized"}"""))
                 }
 
                 val response = runCatching { handle(parsed) }
                     .getOrElse { e -> LanControlResponse(500, """{"error":${jsonString(e.message ?: "internal error")}}""") }
-                respond(socket, response)
+                respond(out, response)
             } catch (_: IOException) {
                 // Peer closed early, went quiet past the read timeout, or sent more than
                 // HttpRequestReader will hold - nothing to answer.
             } catch (_: Exception) {
-                // See the class doc: nothing may escape this thread.
-                runCatching { respond(socket, LanControlResponse(500, """{"error":"internal error"}""")) }
+                // See the class doc: nothing may escape this thread. A 500 appended to a response
+                // that had already started would only corrupt it, so then the close is the answer.
+                if (!out.started) runCatching { respond(out, LanControlResponse(500, """{"error":"internal error"}""")) }
             }
         }
     }
@@ -175,14 +184,20 @@ class LanControlServer(
             null
         }
 
-    private fun respond(socket: Socket, response: LanControlResponse) =
-        writeResponse(socket, response.status, "application/json; charset=utf-8", response.body.toByteArray(Charsets.UTF_8))
+    /** The socket's output, remembering whether any of a response has been written to it yet. */
+    private class ResponseOutput(val stream: OutputStream) {
+        var started = false
+    }
 
-    private fun respondHtml(socket: Socket, html: String) =
-        writeResponse(socket, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+    private fun respond(out: ResponseOutput, response: LanControlResponse) =
+        writeResponse(out, response.status, "application/json; charset=utf-8", response.body.toByteArray(Charsets.UTF_8))
 
-    private fun writeResponse(socket: Socket, status: Int, contentType: String, bodyBytes: ByteArray) {
-        val output = socket.getOutputStream()
+    private fun respondHtml(out: ResponseOutput, html: String) =
+        writeResponse(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+
+    private fun writeResponse(out: ResponseOutput, status: Int, contentType: String, bodyBytes: ByteArray) {
+        out.started = true
+        val output = out.stream
         val headerLines = listOf(
             "HTTP/1.1 $status ${statusText(status)}",
             "Content-Type: $contentType",
@@ -208,6 +223,9 @@ class LanControlServer(
 
         /** Well clear of the web UI's own polling plus a few scripts; see the accept loop. */
         const val MAX_CLIENTS = 32
+
+        /** A browser polling plus a script or two from the same machine fit well inside this. */
+        const val MAX_CLIENTS_PER_ADDRESS = 8
     }
 }
 

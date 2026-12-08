@@ -69,6 +69,13 @@ class BrowseViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // Bridge playback is started from this screen and fails after the call returns, so the
+            // reason has to come back to it here or the user sees nothing at all.
+            bridgeQueueController.state.map { it.error }.distinctUntilChanged().collect { error ->
+                if (error != null) _uiState.value = _uiState.value.copy(message = error)
+            }
+        }
+        viewModelScope.launch {
             session.state.collectLatest { state ->
                 _uiState.value = _uiState.value.copy(connection = state)
                 if (state is HeosConnectionState.Connected) bootstrap()

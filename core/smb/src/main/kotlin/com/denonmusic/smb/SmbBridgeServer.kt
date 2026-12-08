@@ -21,6 +21,7 @@ import kotlin.concurrent.thread
  */
 class SmbBridgeServer(private val resolve: (token: String) -> BridgeResource?) : AutoCloseable {
 
+    private val limiter = ConnectionLimiter(MAX_CLIENTS, MAX_CLIENTS_PER_ADDRESS)
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
 
@@ -30,13 +31,33 @@ class SmbBridgeServer(private val resolve: (token: String) -> BridgeResource?) :
     fun start() {
         if (isRunning) return
         val socket = ServerSocket()
-        socket.reuseAddress = true
-        socket.bind(InetSocketAddress("0.0.0.0", 0))
+        try {
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress("0.0.0.0", 0))
+        } catch (e: IOException) {
+            // The caller retries on the next track, so an unclosed socket here would leak one
+            // descriptor per attempt for as long as the bind keeps failing.
+            runCatching { socket.close() }
+            throw e
+        }
         serverSocket = socket
         acceptThread = thread(isDaemon = true, name = "smb-bridge-accept") {
             while (!socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                thread(isDaemon = true, name = "smb-bridge-client") { serve(client) }
+                // Unauthenticated and on every interface, so the thread count can't be left to
+                // whoever opens sockets. A receiver fetching ranges uses a few connections at most.
+                val address = client.inetAddress
+                if (!limiter.tryAcquire(address)) {
+                    runCatching { client.close() }
+                    continue
+                }
+                thread(isDaemon = true, name = "smb-bridge-client") {
+                    try {
+                        serve(client)
+                    } finally {
+                        limiter.release(address)
+                    }
+                }
             }
         }
     }
@@ -55,8 +76,9 @@ class SmbBridgeServer(private val resolve: (token: String) -> BridgeResource?) :
                 socket.soTimeout = READ_TIMEOUT_MILLIS
                 val reader = HttpRequestReader(socket.getInputStream())
                 val requestLine = reader.readLine() ?: return
+                val requestLineRejected = reader.lastLineRejected
                 val headers = reader.readHeaders()
-                val (method, path) = parseRequestLine(requestLine).takeUnless { reader.overflowed }
+                val (method, path) = parseRequestLine(requestLine).takeUnless { requestLineRejected }
                     ?: return respond(socket, 400, "Bad Request")
                 if (method != "GET") return respond(socket, 405, "Method Not Allowed")
 
@@ -139,5 +161,9 @@ class SmbBridgeServer(private val resolve: (token: String) -> BridgeResource?) :
 
     private companion object {
         const val READ_TIMEOUT_MILLIS = 10_000
+
+        /** See the accept loop. Total threads, and how many of them one host may hold. */
+        const val MAX_CLIENTS = 16
+        const val MAX_CLIENTS_PER_ADDRESS = 8
     }
 }
