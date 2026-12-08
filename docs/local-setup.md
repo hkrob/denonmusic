@@ -10,13 +10,13 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.34 (`versionCode` 35) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.36 (`versionCode` 37) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
-- **0.1.34** - Fixes from a `/code-review` pass over 0.1.33's server hardening. The 32-client cap
+- **0.1.36** - Fixes from a `/code-review` pass over 0.1.33's server hardening. The 32-client cap
   could be held by one LAN host trickling a byte every few seconds (the read timeout is per
   `read()`, not per request), locking out every real client; requests now have a 15 s overall
   deadline, and both servers cap clients per remote address as well as in total
@@ -25,6 +25,33 @@ since then is listed below, newest first, with what was and was not checked on r
   `token=sec\rret` into `token=secret`; such a line is now rejected. Bridge playback failures
   are shown instead of swallowed. Unit-tested and CI-green; **not verified on a phone or against
   the receiver**. Detail in the dated entry at the end of this file.
+- **0.1.35** - Lyrics (below), and fixes to play from here from a `/code-review` pass: one queue
+  build at a time, a newer replace stopping an older one at a settled point (LAN API answers 409 to
+  the replaced request), paged folder reads, and a truncation note. Also the fix for a rebuilt queue
+  not starting from a stopped player - `play_queue` of the first item instead of `set_play_state
+  play`, which the receiver accepts and ignores. Overlap and start verified muted on the real
+  receiver; the Browse old-folder and still-loading paths have no test. Detail in the dated entry
+  at the end of this file.
+- **0.1.35, from branch `claude/lyrics`** - Lyrics on Now Playing (a button swaps the artwork for
+  them) and a Lyrics card on the LAN web page (`GET /lyrics`). Plex first, then lrclib.net if the
+  user switches it on in Settings (off by default). Synced lyrics follow the sung line. Verified on
+  the emulator against the real receiver and Plex - LRCLIB's synced lyrics in the app and through
+  `/lyrics`, Plex's own through the Kotlin client - but **not** the moving highlight, which needs
+  playback. Detail in the dated entry at the end of this file.
+- **0.1.34** - "Play from here" (Browse, Playlists, LAN web UI `POST /browse/playfrom`), and the
+  first release to carry the `claude/server` work below: the sessions moved into the core modules
+  and paced multi-part queueing. Play from here was run against the real receiver; the paced Play
+  All in the app was not. Detail in the dated entry at the end of this file.
+- **Merged in 0.1.34, from branch `claude/server`** - A headless control server (`:server`, see
+  [`server/README.md`](../server/README.md)) for Home Assistant and voice control, installed and
+  running as a container on the Unraid host, and the move of `HeosSession`, `AvrSession` and the
+  multi-part queue sequence from `:app` into the core modules so both share them. Every server
+  route has been run against the real receiver. That found a receiver fault the app shares - a
+  command arriving mid-ingest leaves `get_queue` taking 20 seconds - and `addAllToQueue` now paces
+  multi-part adds to avoid it, which changes the app's "play all" timing too. **Until 0.1.34 the app had
+  not been run since either change**; see that entry for what has been run since. The Home
+  Assistant config and Ollama prompt have still never run. Detail in the two dated entries at the
+  end of this file.
 - **0.1.33** - Security/robustness fix to the two small HTTP servers, found by a review pass rather
   than a user report. With LAN control on, `GET /status?x=%zz` crashed the app with no token:
   `URLDecoder` throws on a bad escape, the query was decoded before the token check, and an
@@ -121,12 +148,12 @@ notification (including after the app's task is swiped away).
   track rows don't have it yet. Per-folder retry inside `LibraryIndexer` and incremental
   search-index persistence are both
   deliberately deferred until a report needs them (see the 2026-10-02 entry).
-- Screenshots for the README are not yet in the repo. See "Emulator and screenshots" below for the
-  recipe and the blocker that stopped the capture on 2026-10-06.
+- README screenshots (Browse, Now Playing, Queue, AVR) are in `docs/screenshots/` as of 2026-11-19.
+  See "Emulator and screenshots" below for the recipe and what was left out on purpose.
 
 ### Building here
 
-The project now lives on Linux (`/workspace/android-denonmusic`); it was developed on Windows up to
+The project lives on Linux (`/workspace/dev/android/denonmusic`); it was developed on Windows up to
 v0.1.18, which is why the session log below mentions Windows paths and tools. The Android Gradle
 plugin needs JDK 17+, so `JAVA_HOME` has to point at one or Gradle fails before it does anything.
 Here it is already Temurin 21, and the SDK is `/opt/android-sdk`:
@@ -140,7 +167,7 @@ java -version                          # 17 or newer
 
 ### Emulator and screenshots
 
-Use an emulator for anything version-specific (see CLAUDE.md). What worked here, 2026-10-06:
+Use an emulator for anything version-specific (see the `android-emulator` skill). What worked here, 2026-10-06:
 
 ```sh
 export ANDROID_HOME=/opt/android-sdk
@@ -158,20 +185,24 @@ adb exec-out screencap -p > shot.png
   shade. A fresh image showed notifications that were not from this project (a Google account
   sign-in notice, a health-tracker reminder), and the same AVD has a separate
   `com.robcloud.bloodpressure.debug` package installed that this project does not own.
-- Blocker, 2026-10-06: while the screenshot session was in progress, something on this host kept
-  launching `com.robcloud.bloodpressure.debug` onto the emulator via `am start` (launch
-  flags `0x10000000`, from the shell uid, about every 15 seconds), so taps on DenonMusic's own
-  tab bar kept losing focus. The app itself launched and rendered correctly (Browse showed the
-  receiver's Plex source), but no clean Search/AVR/Settings screenshot was obtained. The fix is
-  to stop whatever is launching that package, or use a fresh AVD with nothing else installed, and
-  then retake the set listed under "Screenshots" in [`README.md`](../README.md).
+- Screenshots in the README were retaken 2026-11-19 from the published v0.1.33 APK on `shots_avd`,
+  against the real receiver in standby (nothing was played or powered on). The 2026-10-06 blocker -
+  something launching `com.robcloud.bloodpressure.debug` onto the emulator every ~15 s - did not
+  recur: `dumpsys activity activities | grep ResumedActivity` stayed on DenonMusic throughout. The
+  status bar was cleaned with SystemUI demo mode (`settings put global sysui_demo_allowed 1`, then
+  `am broadcast -a com.android.systemui.demo -e command ...` for `clock`, `battery`, `notifications`)
+  and the top 126 px cropped off, since the app's dark status-bar icons are unreadable on its dark
+  background. Left out on purpose: Settings (receiver IP, SMB host and user, Plex URL, LAN control
+  URL), Playlists (empty without a Plex token), Search (needs a full-library index build first), and
+  anything from the notification shade. A Now Playing shot during real playback still wants the
+  receiver powered on, which means choosing a volume first - a receiver in standby ignores `MV`.
 
 ### Local-machine gotchas
 
 - **`keystore.properties` has pointed at a path that no longer exists** (`C:/...` on the Windows
   machine), which fails `assembleRelease` with a missing-file error. Both it and `release.keystore`
   live at the repo root and are gitignored; `storeFile` should be
-  `/workspace/android-denonmusic/release.keystore`. Before pointing it anywhere new, confirm the
+  `/workspace/dev/android/denonmusic/release.keystore`. Before pointing it anywhere new, confirm the
   fingerprint with `keytool` - it has to match `EXPECTED_SIGNER` in `.github/workflows/release.yml`,
   or the APK will not install over an existing copy.
 - **Home Assistant's `denonavr` integration (`connaught`) competes for the receiver's control
@@ -1308,7 +1339,223 @@ a build gotcha from the project move: Gradle's incremental dexing state still na
 `/workspace/android-denonmusic` path and failed `:app:mergeLibDexDebug` with "is located outside
 the root directory"; `./gradlew clean` cleared it.
 
-## Review of 0.1.33's server hardening, and 0.1.34 (2026-12-08)
+## A headless server, and what its first crawl of the real library showed (2026-11-17)
+
+Not a release. Branch `claude/server`; no version bump.
+
+The goal is voice control without the phone: a satellite, Home Assistant, a local model turning the
+utterance into `{action, query}`, and something on the LAN that owns the receiver's connections and
+acts on it. That something is `:server`, a pure-JVM Ktor application packaged as a Docker container.
+
+**What moved.** The server needs the app's reconnect/heartbeat/uncached-pid behaviour and its
+clear / `aid=3` / play sequence for a multi-part replace, and all of it lived in `:app`.
+`HeosSession` and `AvrSession` are now in `:core:heos` and `:core:avr` (injection annotations
+replaced by `@Provides` in `AppModule`, plus an optional port so a test can aim them at a fake), and
+`HeosPlaybackStarter.addAll` delegates to `addAllToQueue` in `:core:heos`. The fake receivers moved
+to `testFixtures` so `:server` tests against the same harness. No behaviour change was intended for
+the app and none was verified on a device.
+
+**Measured against the receiver, from the server's host (not a phone):**
+
+- Three simultaneous connections to port 23, and three to port 1255, were all answered, and the
+  first still worked afterwards. Whatever makes Home Assistant's `denonavr` integration and the app
+  contend, it is not a one-connection limit at that count. The mechanism is still unknown.
+- In standby (`PWSTANDBY`, `ZMOFF`) the receiver answered `heart_beat`, `get_players`,
+  `get_now_playing_media`, `get_queue`, `SI?`, `MS?` and `MU?`, and served an entire library crawl.
+- A full crawl by the server finished with **27,425 entries in about 30 minutes** (the phone took 50
+  for 27,428 on 2026-10-10). `/status` kept answering in about 0.25 s throughout, so a crawl does
+  not starve control commands sharing its connection.
+- A malformed percent escape (`?q=%zz`) is decoded by Ktor while it is still choosing a route, ahead
+  of the handler's own error handling: a bare 500 and a stack trace, token or no token. Found by
+  sending it to the running server; fixed, with a raw-socket test, since Ktor's test client refuses
+  to build that URL.
+
+**What the real index showed about search.** The first version ranked folders and tracks, as the
+app's Search does. On this library that could not play "The Wall": it is three sibling folders
+(`01 - The Wall, Disc 1 - Remaster`, ...) with no parent of that name. The numbers behind the fix:
+23,608 tracks, every one carrying artist and album tags; 1,607 tagged albums, 262 of them spread
+over more than one folder; no folder holding more than one album; three different folders named
+`Prince`. So the server now derives album and artist entries from the tags, each listing the
+folders its tracks are in, and drops a folder whose track titles repeat one already listed (the same
+album filed under two paths). One artist came to 610 folders, which is why a request queues at most
+25 and says so.
+
+**Not done at that point** - see the next entry, later the same day, for the state-changing tests
+and the install. Still open after it: the Home Assistant YAML parses and its templates render but
+it has not run in Home Assistant, and the Ollama prompt has not met a model.
+
+## The server on real hardware: a 20-second `get_queue`, and the container installed (2026-11-17)
+
+Same day, with the receiver available for commands that change it. Everything below was sent by the
+server, first run from the development container and then as the installed container.
+
+**What worked first time.** `play` of one track to a receiver in standby: it woke (`PWON`, `ZMON`),
+switched from `TV` to `NET`, went to Direct, and played. A volume set over HEOS while in standby
+read back as set but was discarded on wake - the amp came up at its own `MV40`. For about ten
+seconds during the wake `/status` showed a stale track and no play state. The HEOS volume level and
+the amp's `MV` value were the same number at every level tried (15 to 40). Pause, resume, mute,
+previous, the four queue actions, jumping to a queue item and clearing the queue all did what they
+say. `next` on a one-track queue is refused with `eid=17 Reached skip limit`.
+
+**What did not.** After "play The Wall" - three folders, so clear / `aid=3` x3 / play - the music
+played but `/queue` failed, and kept failing. Taken down to raw commands on the wire:
+
+- `get_queue` answered with an interim "command under process" and then the real result **20.0
+  seconds later, every time**, for minutes, whatever range was asked for. `HeosConnection` gives a
+  command 15 seconds, so to the app or the server the queue is unreadable. `get_now_playing_media`,
+  `get_play_state` and `browse` stayed instant throughout.
+- It is set off by a command the receiver *accepts* while it is still ingesting an add. `play` sent
+  10ms after the last add: wedged. 0.4s after: one slow `get_queue` (1.2s), then normal. 1s after,
+  or no play: normal.
+- Single-track adds are the second trigger, with no play involved. The receiver refuses a
+  *container* add that arrives too soon (`eid=9`, which `HeosClient.addToQueue` retries), but never
+  refuses a track add: twelve back to back, and four, each left `get_queue` at 20 seconds. The same
+  twelve half a second apart did not. Four containers back to back, paced by its own refusals, did
+  not.
+- A later add clears the condition; clearing the queue and adding one folder is a reliable reset.
+
+So the app has this too, wherever "play all" resolves to more than one part - most plainly a folder
+that holds tracks plus a subfolder, which `QueueTargetResolver` queues track by track. It would show
+as a Queue tab that will not load after a play-all. Not confirmed on the app itself.
+
+**The fix** is in `addAllToQueue`, which both share: after each add of a multi-part run it polls
+`get_queue` for the count until that has grown and read the same twice, and only then sends the next
+command. `get_queue` is the barrier because it was seen to act as one - asked mid-ingest it holds
+its answer until the ingest is done (1.1-1.3s for a 13-track folder). A single add is not paced.
+Re-run on the receiver: The Wall, a five-folder artist and a 16-part walked folder all left the
+queue readable in about 20ms.
+
+**What pacing cost, and the server's answer.** A second or so per add made a five-folder artist
+take 23 seconds before anything played, and 25 folders two minutes. So for an album or artist the
+server now queues the first folder alone (for a replace, `aid=4` on its own, the form the receiver
+handles correctly), replies, and appends the rest in the background; the next request that rewrites
+the queue cancels what is left. Measured: reply in 20-200ms, music at once, a 25-folder append
+interrupted by "play Dark Side of the Moon" left exactly that album's nine tracks. These entries
+also skip `QueueTargetResolver` and add each folder as a container - the walk had turned one folder
+with a `covers` subfolder into twelve track adds.
+
+Two smaller things the same runs found: `/queue` returned only the first fifty items (it now pages),
+and a command timeout surfaced as "internal error" because `withTimeout`'s exception is a
+`CancellationException` (now a 504).
+
+**Installed.** The image built on the Unraid host at the first attempt (72 seconds) and runs as
+`denonmusic-server` on port 8901, as uid 99, healthy, about 235 MB of memory, with the index that
+had already been crawled copied into its data folder and a weekly rebuild scheduled
+(`DENON_REINDEX_AT`/`DENON_REINDEX_DAYS`, new today). Through the installed container: play an
+album, read the queue, restart and find the index still loaded, stop, power to standby.
+
+**Left as found, bar one thing:** the receiver is back in standby with the album it had queued at
+the start, but its input is now `NET` where it was `TV`.
+
+**Not verified.** The scheduled rebuild has not fired in the container (the schedule arithmetic and
+a schedule firing are unit-tested). The app on a phone, since the pacing change. Home Assistant and
+the Ollama prompt, as before.
+
+## The voice prompt against real models, and what it changed in search (2026-11-17)
+
+**Run.** The Home Assistant prompt (`docs/home-assistant/ollama-prompt.txt`) went to the local
+Ollama with the request body `denon_parse_utterance` sends (`format: json`, temperature 0), for
+`llama3.2:3b`, `gemma3:4b`, `hermes3:8b`, `gemma3:12b`, `qwen3:8b` and `qwen3:30b`. The requests
+were built from titles in the real library and phrased as Home Assistant hands them over (verb
+first). Twenty were used while revising the prompt; sixteen more were written then and not run until
+the revision was done. Each answer was then searched in a copy of the real index. One run each.
+
+**What the models get wrong is the kind.** Action, title and artist were nearly always right; every
+answer was JSON. But when nobody said "song", "track", "album" or "record", the four fast models
+answered "track" or "album" 25 times in 80, from what they knew about the music ("Remedy" is a song).
+Telling them not to, with examples, moved this by a case or two. With `type` as a hard filter that
+cost real requests: "play remedy by basement jacks" as a track found Snoop Lion, and several came
+back with nothing.
+
+**So in `/intent` the kind is now a preference** (+10 for the named kind) instead of a filter, and an
+unknown kind is ignored. `/search?type=` still filters; `/search?prefer=` ranks the way `/intent`
+does. Right record and right action, of 36, filter -> preference: `gemma3:12b` 32 -> 35,
+`gemma3:4b` 29 -> 33, `hermes3:8b` 31 -> 33, `llama3.2:3b` 30 -> 32. The qwen3 models scored
+20/20 on the first set but take 5 and 37 seconds, thinking first; `gemma3:12b` takes 2.2.
+
+**Two search bugs the same runs found.** Tags here mostly spell apostrophes as U+2019, which
+normalised to a space ("I’m" -> "i m"), so "im gonna be 500 miles by the proclaimers" found a
+Various Artists copy with a straight apostrophe instead. And an artist half heard right ("basement
+jacks") scored as a wrong artist. Both apostrophes now fold away, dotted initials read as one word
+("Run‐D.M.C." -> "run dmc"), and an artist with at least half its words found is neutral.
+
+**Not verified.** Any of this inside Home Assistant, or by voice: the utterances were typed, and a
+real speech recogniser will mishear differently. No `/intent` from this change reached the
+receiver; the queue code it calls is unchanged and was tested on hardware earlier today.
+
+## Play from here, and 0.1.34 (2026-11-29)
+
+Long-press a track in Browse or a playlist for "Play from here": the queue is replaced with that
+track and every track after it at the same level, then playback starts. Built on the paced
+`addAllToQueue` from `claude/server` - each track is its own single-track add, exactly the run that
+wedges `get_queue` unpaced - which is why this release merges that branch. Browse re-reads the
+whole level before slicing, since the listing on screen can still be arriving page by page. The
+LAN API gets `POST /browse/playfrom?sid=&cid=&mid=&index=`. Search has no "after it", so it's left out.
+
+**Measured on the receiver.** Via the LAN endpoint from the debug build on the emulator, receiver
+muted: "Around the World in a Day" (Plex DLNA, 22-track deluxe copy) from track 3 queued 20 tracks
+in 40 s - about 2 s per track, far slower than the few hundred ms assumed - then played the chosen
+`mid`. `get_queue` returned all 20 in album order in 0.1 s, so nothing wedged. The cap on one
+play-from-here went from 100 to 50 tracks because of that figure.
+
+**Not verified.** Tapping "Play from here" in the app itself (the menu item was seen on the
+emulator, not tapped, to avoid replacing a queue someone was listening to); the Playlists version;
+Play All with the new pacing from the app. The debug build did connect, browse and report now
+playing against the receiver through the moved `HeosSession`/`AvrSession`.
+
+## Lyrics (2026-11-29, released in 0.1.35)
+
+**Coverage**, 30 random tracks of the 23,528 in Plex: Plex had lyrics for 7, LRCLIB for 27 (17
+synced) - every Plex hit was also on LRCLIB. LRCLIB's 27 includes a few records that only say
+"instrumental". Plex's lyrics come from LyricFind and are often timed: an `lrc` stream beside a
+`txt` one, on some copies of a track and not others.
+
+**Plex facts found on the way.** A track's lyrics are `streamType` 4 streams on
+`/library/metadata/{ratingKey}`; the stream's key read raw (`Accept: */*`) is LRC or plain text,
+while asking for JSON 404'd on a `txt` stream. A listed stream can stop being served: Hot Wit U's
+read fine, then 404'd an hour later while still listed - so a 404 skips to the next stream or copy.
+On a compilation, `grandparentTitle` is "Various Artists" and the performer is in `originalTitle`.
+
+**Matching.** Any copy of a duplicated track will do (exact title; artist matching the album artist
+or `originalTitle`), the playing album's copy first, up to three tried. LRCLIB `get` needs the
+length; straight after a track change the tracker can still hold the previous track's, so the app
+takes Plex's figure for a matched track, else the next progress report. LRCLIB search is trusted
+only with the same title and a length within 3 s - it offered a different "Missing You" for a
+compilation track. A remaster title ("Condition of the Heart (2025 Remaster)") matched LRCLIB as is.
+
+**Verified** (debug build on the emulator, receiver paused on "Puff, the Magic Dragon", Plex set up
+in the debug app, LRCLIB switched on for the check): Plex had none; LRCLIB's 29 synced lines showed
+in the panel and through `/lyrics`, the length coming from Plex's copy since a paused player sends no
+progress. Plex's own path through the real `PlexClient`: Norwegian Wood skipped a `txt`-only copy
+and found timed LRC with its LyricFind credit on the next. The web page's script passes
+`node --check`; Playlists still loads after the DTO change. **Not verified:** the highlight moving
+with playback, and the web page's card in a browser.
+
+## Play from here fixes, and why a rebuilt queue sometimes never started (2026-12-05, 0.1.35)
+
+A `/code-review` of 0.1.34 found seven problems: a second play from here could interleave with the
+first, cancelling a build mid-ingest could send `clear_queue` into the receiver's ingest window (the
+20 s `get_queue` wedge), single adds bypassed any ordering, a 500-row folder was read whole before
+anything was queued, and the 50-track cap was silent. `HeosPlaybackStarter` now runs queue work one
+at a time in its own scope; a newer replace flags the running build, which stops after its current
+part has settled and never sends its play, and drops anything waiting. The LAN API returns 409 to the
+replaced request.
+
+**Measured on the receiver, muted:** play from here, then again 5 s later from a later track. The
+first answered 409 after 5.4 s, the second queued exactly its 11 tracks in order in 14.4 s, and
+`get_queue` read in 0.08 s after. But playback did **not** start: from a *stopped* player,
+`set_play_state play` after a clear-and-append is accepted with success and ignored - the fresh
+queue has no current track. `play_queue qid=1` started it. Every earlier test began with the receiver
+already playing, which hid this. `addAllToQueue` now reads the queue head and uses `play_queue`,
+falling back to `set_play_state`. Re-run: it started on the first track.
+
+**Unexplained, both runs:** the receiver unmuted itself the moment playback started, and later went
+to standby on the TV input, with the app force-stopped. Setting MV49 and standby was followed within
+seconds by MV43.5. Something else drives the receiver (TV over HDMI-CEC or Home Assistant are the
+suspects); not investigated further. A muted test is therefore not a guarantee of silence here.
+
+
+## Review of 0.1.33's server hardening, and 0.1.36 (2026-12-08)
 
 A `/code-review` pass over the 0.1.33 commit found that the hardening it added had gaps of its own:
 

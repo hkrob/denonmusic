@@ -4,6 +4,20 @@ An Android controller for playing music held on an SMB share through a Denon AVR
 (HEOS Built-in), with queueing, a browser that remembers where you were, and a now-playing panel
 that tells you what the receiver is actually doing with the file.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/browse.png" width="220" alt="Browse: the receiver's library views"><br><sub>Browse</sub></td>
+    <td align="center"><img src="docs/screenshots/nowplaying.png" width="220" alt="Now Playing with transport, volume and signal info"><br><sub>Now Playing</sub></td>
+    <td align="center"><img src="docs/screenshots/queue.png" width="220" alt="The receiver's queue"><br><sub>Queue</sub></td>
+    <td align="center"><img src="docs/screenshots/avr.png" width="220" alt="AVR input, sound mode and output map"><br><sub>AVR</sub></td>
+  </tr>
+</table>
+
+Captured from v0.1.33 on an Android 14 emulator connected to a real AVR-X4500H. The receiver was in
+standby, so Now Playing shows the last track at rest (no artwork, 0:00) rather than live playback.
+
 ## The one design decision everything follows from
 
 The HEOS CLI offers two ways to start audio:
@@ -32,11 +46,13 @@ to play an album.
 
 ```
 app/            Compose UI, ViewModels, Hilt wiring, the SMB bridge queue, the LAN control API.
-core/heos/      HEOS CLI protocol: codec, socket, event stream, typed client, library crawler
-                (LibraryIndexer, behind Search).  Pure JVM.
+core/heos/      HEOS CLI protocol: codec, socket, event stream, typed client, the reconnecting
+                session, library crawler (LibraryIndexer, behind Search).  Pure JVM.
 core/avr/       Raw Denon telnet control (port 23): power, input, sound mode, signal info.  Pure JVM.
 core/smb/       SMB access and audio header parsing (FLAC/DSF/DFF/MP3/M4A-MP4).  Pure JVM.
 core/data/      Room caches (browse listings, breadcrumb, media info, the search index) and DataStore settings.
+server/         Headless HTTP control server for Home Assistant and voice control, as a Docker
+                container - see server/README.md.  Pure JVM.
 tools/probe.py  Protocol probe for answering open questions against a real receiver.
 ```
 
@@ -158,6 +174,7 @@ curl -H "X-Lan-Control-Token: $TOKEN" -X POST 'http://<phone-ip>:8901/volume?lev
 | `POST /volume?level=`, `/mute?on=` | Volume |
 | `GET /browse?sid=&cid=` | One level of the HEOS-indexed library; stateless, items carry their own ids |
 | `POST /browse/queue`, `/browse/playall` | Queue one item, or walk a whole subtree and queue all of it |
+| `POST /browse/playfrom?sid=&cid=&mid=` | Replace the queue with a track and every track after it at that level, then play |
 | `GET /smb`, `POST /smb/play`, `/smb/queue` | The SMB fallback browser - works even with the receiver off |
 | `POST /power`, `/soundmode`, `/input`, `/bitperfect` | Direct AVR control |
 | `GET /progress` | Live progress of whatever folder-wide scan or queue walk is running |
@@ -187,11 +204,15 @@ What the app does today:
   entry point where the wrong track could be added if playback moved on while the picker was open.)
 - **Seek** within the current track from the progress bar, the lock screen and Bluetooth/Android
   Auto controls (0.1.23, 0.1.24). Uses the receiver's UPnP transport, since HEOS has no seek command.
+- **Lyrics** (0.1.35) on Now Playing and the LAN web page, from Plex, and from lrclib.net if you
+  switch it on in Settings (it sends the track's title, artist and album there).
+- **Play from here** (0.1.34): long-press a track in Browse or a playlist to play it and everything
+  after it, through the real HEOS queue. Also a button in the LAN control web page.
 - **Hardware volume keys** control the receiver's volume while the app is open (0.1.22).
 - **AVR panel and bit-perfect policy** (see above), the SMB bridge fallback, and LAN control.
   (0.1.33 fixed a crash any LAN host could trigger in the LAN control server without the token, and
   bounded the size, read time and concurrency of requests to both of the app's small HTTP servers;
-  0.1.34 stopped one LAN host from holding every connection, and bridge playback failures are now
+  0.1.36 stopped one LAN host from holding every connection, and bridge playback failures are now
   reported instead of silently doing nothing.)
 
 Known gaps are recorded in [`docs/local-setup.md`](docs/local-setup.md) under "Where the work

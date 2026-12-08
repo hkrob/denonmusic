@@ -4,16 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.bridge.BridgeQueueController
 import com.denonmusic.app.bridge.BridgeQueueItem
-import com.denonmusic.app.heos.HeosConnectionState
 import com.denonmusic.app.heos.HeosPlaybackStarter
-import com.denonmusic.app.heos.HeosSession
+import com.denonmusic.app.heos.PlayFromHere
+import com.denonmusic.app.heos.QueueBuildSupersededException
+import com.denonmusic.app.heos.playFromHereMessage
 import com.denonmusic.data.browse.BrowseStackEntity
 import com.denonmusic.data.settings.SettingsRepository
 import com.denonmusic.heos.AddCriteria
 import com.denonmusic.heos.BrowseItem
+import com.denonmusic.heos.HeosConnectionState
+import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.QueueCollection
 import com.denonmusic.heos.QueueTargetResolver
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -30,6 +35,14 @@ data class BrowseUiState(
     val items: List<BrowseItem> = emptyList(),
     val isPlayableContainer: Boolean = false,
     val isLoading: Boolean = false,
+    /**
+     * The (sid, cid) [items] were listed from. Not always the breadcrumb's last entry: on opening a
+     * folder the previous one's rows stay on screen until the new listing arrives, and a row
+     * long-pressed then belongs to the old folder, not the new one.
+     */
+    val itemsLevel: Pair<String, String?>? = null,
+    /** True once [items] holds every page of [itemsLevel], not just the first ones to arrive. */
+    val itemsComplete: Boolean = false,
     val message: String? = null,
     val avrHost: String? = null,
 )
@@ -178,8 +191,11 @@ class BrowseViewModel @Inject constructor(
                     items = listing.items,
                     isPlayableContainer = listing.isPlayableContainer,
                     isLoading = false,
+                    itemsLevel = levelKey,
+                    itemsComplete = false,
                 )
             }
+            _uiState.update { if (it.itemsLevel == levelKey) it.copy(itemsComplete = true) else it }
         }
     }
 
@@ -286,6 +302,62 @@ class BrowseViewModel @Inject constructor(
                     val parts = if (targets.size == 1) "" else " (${targets.size} parts)"
                     _uiState.value = _uiState.value.copy(message = "${action.label}: ${current.displayName}$parts")
                 }
+        }
+    }
+
+    /**
+     * Replaces the queue with [item] and every track after it in this folder, then plays - see
+     * [PlayFromHere]. [index] is the row the user long-pressed, used only as a hint.
+     *
+     * Playback starts after the last track is queued, about 2 s each on the real receiver, so the
+     * count is shown as it goes rather than leaving a silent pause that looks like nothing happened.
+     */
+    fun playFromHere(item: BrowseItem, index: Int) {
+        val client = session.heosClient ?: return
+        val mid = item.mid ?: return
+        // The folder this row was listed from - see BrowseUiState.itemsLevel for why not the breadcrumb.
+        val (sid, cid) = _uiState.value.itemsLevel ?: return
+        _uiState.update { it.copy(message = "Starting from ${item.name}…") }
+        viewModelScope.launch {
+            val playerId = session.resolvePid() ?: run {
+                _uiState.update { it.copy(message = "No HEOS player found") }
+                return@launch
+            }
+            // Browse's own listing of this folder, once it has every page, is the slice's source: a
+            // second read of the same folder would overlap that one on a receiver sensitive to
+            // overlapping commands. Still loading, it is waited for; another folder's by now, read.
+            if (_uiState.value.itemsLevel == sid to cid) listingJob?.join()
+            val shown = _uiState.value
+            val slice = try {
+                if (shown.itemsLevel == sid to cid && shown.itemsComplete) {
+                    PlayFromHere.slice(shown.items, sid, cid, mid, index)
+                } else {
+                    PlayFromHere.fromLevel(client, sid, cid, mid, index)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(message = e.message ?: "Couldn't read this folder") }
+                return@launch
+            }
+            val targets = slice.targets
+            if (targets.isEmpty()) {
+                _uiState.update { it.copy(message = "${item.name} is no longer in this folder") }
+                return@launch
+            }
+            _uiState.update { it.copy(message = "Queuing 0/${targets.size}…") }
+            try {
+                playbackStarter.addAll(client, playerId, targets, AddCriteria.ReplaceAndPlay) { done ->
+                    if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
+                }
+                _uiState.update { it.copy(message = playFromHereMessage(item.name, targets.size, slice.truncated)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: QueueBuildSupersededException) {
+                // A newer request took over and reports for itself.
+            } catch (e: Exception) {
+                _uiState.update { it.copy(message = e.message ?: "Queue action failed") }
+            }
         }
     }
 

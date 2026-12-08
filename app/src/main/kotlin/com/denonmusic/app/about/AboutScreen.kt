@@ -53,13 +53,34 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
-    "0.1.34" to listOf(
+    "0.1.36" to listOf(
         "Fixed: another device on your network could lock everyone out of LAN control, or tie up " +
             "the phone, just by holding connections open. Each device now gets a fair share, and " +
             "slow requests are cut off.",
         "Fixed: when playing through the SMB bridge failed (no Wi-Fi, SMB not set up, a file that " +
             "couldn't be opened), nothing happened and nothing said why. It now tells you.",
         "The LAN control web page now loads even if your browser sends it unusually large cookies.",
+    ),
+    "0.1.35" to listOf(
+        "New: lyrics on Now Playing. Tap the lyrics button to swap the artwork for the words, with " +
+            "the line being sung highlighted when the lyrics are synced. They come from your Plex " +
+            "server; switch on \"Look up lyrics on LRCLIB\" in Settings to also search lrclib.net " +
+            "(this sends the track's title, artist and album to it).",
+        "The LAN control web page shows lyrics too.",
+        "Fixed: \"Play from here\" and Play All on a multi-part folder could queue everything and " +
+            "then not start playing if the receiver was stopped.",
+        "Fixed: starting \"Play from here\" again before the first one finished could mix the two " +
+            "into one queue. The newer one now replaces the older cleanly.",
+        "\"Play from here\" starts sooner on big folders, and says so when it stops at 50 tracks.",
+    ),
+    "0.1.34" to listOf(
+        "New: \"Play from here\". Long-press a track in Browse or a playlist and the receiver " +
+            "plays it and everything after it. Tracks are queued one by one first (about 20 seconds " +
+            "for ten tracks), with a count shown while it works; up to 50 at a time.",
+        "The LAN control web page has it too: the ▶… button on each track.",
+        "Fixed: after Play All on a multi-part folder, the Queue screen could take 20 seconds or " +
+            "more to load. The app now waits for the receiver to take in each part before sending " +
+            "the next.",
     ),
     "0.1.33" to listOf(
         "Fixed: with LAN control switched on, another device on your network could crash the app " +

@@ -124,4 +124,27 @@ class PlaylistRepositoryTest {
 
         assertEquals(PlexTrackLookup.Found("1"), result)
     }
+
+    @Test
+    fun `play from here takes the chosen row and the matched rows after it, skipping the rest`() {
+        val playlist = com.denonmusic.plex.PlexPlaylist(ratingKey = "9", title = "2026 Drive", itemCount = 5)
+        val target = { cid: String -> com.denonmusic.heos.QueueTarget("1024", cid, null) }
+        val resolved = ResolvedPlaylist(
+            playlist,
+            listOf(
+                ResolvedTrack.Matched(item("one"), target("1")),
+                ResolvedTrack.Matched(item("two"), target("2")),
+                ResolvedTrack.Unmatched(item("three")),
+                ResolvedTrack.Ambiguous(item("four"), listOf(target("4a"), target("4b"))),
+                ResolvedTrack.Matched(item("five"), target("5")),
+            ),
+        )
+
+        val fromTwo = resolved.matchedSliceFrom(1)
+        assertEquals(listOf("2", "5"), fromTwo.targets.map { it.cid })
+        assertEquals(2, fromTwo.skippedUnmatched, "the unmatched and the ambiguous row between them")
+        assertEquals(false, fromTwo.truncated)
+        assertEquals(listOf("5"), resolved.matchedSliceFrom(4).targets.map { it.cid })
+        assertEquals(0, resolved.matchedSliceFrom(4).skippedUnmatched)
+    }
 }

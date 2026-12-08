@@ -202,4 +202,52 @@ class PlexClientTest {
             client().addToPlaylist("1", machineId = "abc", itemRatingKeys = emptyList())
         }
     }
+
+    @Test
+    fun `library tracks carry a compilation's own artist and the duration`() = runBlocking {
+        responseBody = """{"MediaContainer":{"Metadata":[{"ratingKey":"7","title":"Missing You",""" +
+            """"grandparentTitle":"Various Artists","originalTitle":"Ronnie Richards",""" +
+            """"parentTitle":"Atlantic Jaxx Recordings: A Compilation","duration":380656}]}}"""
+
+        val track = client().findLibraryTracks("3", "Missing You").single()
+
+        assertEquals("Various Artists", track.artist)
+        assertEquals("Ronnie Richards", track.trackArtist)
+        assertEquals(380_656L, track.durationMs)
+    }
+
+    @Test
+    fun `lyric streams are read from a track's media parts, and only streamType 4`() = runBlocking {
+        // Trimmed from a real /library/metadata response (2026-11-29): one audio stream, one timed
+        // LRC stream and one plain txt stream on the same part.
+        responseBody = """{"MediaContainer":{"Metadata":[{"ratingKey":"7","title":"Norwegian Wood","Media":[""" +
+            """{"Part":[{"Stream":[""" +
+            """{"id":1,"streamType":2,"codec":"flac"},""" +
+            """{"id":28529,"key":"/library/streams/28529","streamType":4,"codec":"lrc","timed":"1",""" +
+            """"provider":"com.plexapp.agents.lyricfind"},""" +
+            """{"id":28501,"key":"/library/streams/28501","streamType":4,"codec":"txt",""" +
+            """"provider":"com.plexapp.agents.lyricfind"}]}]}]}]}}"""
+
+        val streams = client().lyricStreams("7")
+
+        assertEquals("/library/metadata/7", lastRequestPath)
+        assertEquals(
+            listOf(
+                PlexLyricStream("/library/streams/28529", "lrc", timed = true, provider = "com.plexapp.agents.lyricfind"),
+                PlexLyricStream("/library/streams/28501", "txt", timed = false, provider = "com.plexapp.agents.lyricfind"),
+            ),
+            streams,
+        )
+    }
+
+    @Test
+    fun `lyric text is fetched raw, not as JSON`() = runBlocking {
+        responseBody = "[00:15.85]I once had a girl\n"
+
+        val text = client().lyricText(PlexLyricStream("/library/streams/28529", "lrc", timed = true, provider = null))
+
+        assertEquals("[00:15.85]I once had a girl\n", text)
+        assertEquals("*/*", lastRequestHeaders?.getFirst("Accept"))
+        assertEquals("/library/streams/28529", lastRequestPath)
+    }
 }

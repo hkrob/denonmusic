@@ -39,8 +39,8 @@ android {
         applicationId = "com.denonmusic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "0.1.34"
+        versionCode = 37
+        versionName = "0.1.36"
 
         buildConfigField(
             "String",
@@ -103,6 +103,8 @@ dependencies {
     implementation(project(":core:smb"))
     implementation(project(":core:plex"))
     implementation(project(":core:data"))
+    // Already on the classpath through the core modules; declared for LrclibClient's own JSON.
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -133,6 +135,8 @@ dependencies {
     implementation(libs.androidx.media)
 
     testImplementation(kotlin("test"))
+    // The fake HEOS receiver core/heos tests use, for the queue-build tests here.
+    testImplementation(testFixtures(project(":core:heos")))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

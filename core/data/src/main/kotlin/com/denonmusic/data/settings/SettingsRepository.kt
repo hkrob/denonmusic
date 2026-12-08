@@ -56,6 +56,9 @@ data class AppSettings(
     /** Plex's `X-Plex-Token`, pasted in rather than obtained through a sign-in flow - see
      * `:core:plex`'s `PlexClient` doc for why. Kept in [SecretStore], not plain DataStore. */
     val plexToken: String? = null,
+    /** Whether Now Playing's lyrics may also be looked up on lrclib.net, which means sending it the
+     * playing track's artist, title and album. Off unless the user turns it on. */
+    val lrclibEnabled: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_AVR_INPUT_MNEMONIC: String = "NET"
@@ -99,6 +102,7 @@ class SettingsRepository(
             pendingReindexStartedAt = prefs[KEY_PENDING_REINDEX_STARTED_AT],
             plexBaseUrl = prefs[KEY_PLEX_BASE_URL],
             plexToken = secrets.read(SecretStore.PLEX_TOKEN),
+            lrclibEnabled = prefs[KEY_LRCLIB_ENABLED] ?: false,
         )
     }
 
@@ -146,6 +150,10 @@ class SettingsRepository(
             it[KEY_AUTO_DIM_AFTER_SECONDS] = afterSeconds.coerceAtLeast(1)
             it[KEY_AUTO_DIM_BRIGHTNESS_PERCENT] = brightnessPercent.coerceIn(1, 100)
         }
+    }
+
+    suspend fun setLrclibEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_LRCLIB_ENABLED] = enabled }
     }
 
     suspend fun setLanControl(enabled: Boolean, password: String) {
@@ -206,6 +214,7 @@ class SettingsRepository(
         private val KEY_AUTO_DIM_AFTER_SECONDS = intPreferencesKey("auto_dim_after_seconds")
         private val KEY_AUTO_DIM_BRIGHTNESS_PERCENT = intPreferencesKey("auto_dim_brightness_percent")
         private val KEY_LAN_CONTROL_ENABLED = booleanPreferencesKey("lan_control_enabled")
+        private val KEY_LRCLIB_ENABLED = booleanPreferencesKey("lrclib_enabled")
         private val KEY_LAN_CONTROL_PASSWORD = stringPreferencesKey("lan_control_password")
         private val KEY_PENDING_REINDEX_STARTED_AT = longPreferencesKey("pending_reindex_started_at")
         private val KEY_PLEX_BASE_URL = stringPreferencesKey("plex_base_url")

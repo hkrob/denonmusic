@@ -173,6 +173,13 @@ internal const val WEB_UI_HTML = """<!doctype html>
       </div>
     </div>
     <div class="card">
+      <div class="row spread">
+        <button id="lyricsBtn">Lyrics</button>
+        <span id="lyricsSource" class="muted"></span>
+      </div>
+      <div id="lyrics" hidden style="margin-top:10px;max-height:50vh;overflow-y:auto;white-space:pre-wrap;line-height:1.5"></div>
+    </div>
+    <div class="card">
       <button id="forgetBtn" class="danger">Forget password</button>
     </div>
   </div>
@@ -384,8 +391,39 @@ internal const val WEB_UI_HTML = """<!doctype html>
   }
 
   // ---- now playing ----
+  // ---- lyrics: fetched only while the card is open, and again when the track changes ----
+  var lyricsOpen = false, lyricsFor = null;
+  function lyricsKey(s) { return s ? [s.song, s.artist, s.album].join("|") : null; }
+  function loadLyrics() {
+    var box = document.getElementById("lyrics"), src = document.getElementById("lyricsSource");
+    lyricsFor = lyricsKey(lastStatus);
+    box.textContent = "Looking for lyrics…"; src.textContent = "";
+    api("/lyrics").then(function (r) {
+      if (r.status === "found") {
+        box.textContent = r.lines.map(function (l) { return l.text; }).join("\n");
+        src.textContent = r.source + (r.synced ? " • synced" : "") + (r.credit ? " • " + r.credit : "");
+      } else if (r.status === "instrumental") {
+        box.textContent = "Instrumental.";
+      } else if (r.status === "none") {
+        box.textContent = r.triedLrclib ? "No lyrics found." :
+          "Plex has no lyrics for this track. Switch on \"Look up lyrics on LRCLIB\" in the app's Settings to search online too.";
+      } else if (r.status === "failed") {
+        box.textContent = "Couldn't look up lyrics: " + r.reason;
+      } else {
+        box.textContent = "Nothing to look up.";
+      }
+    }).catch(function () { box.textContent = "Couldn't load lyrics."; });
+  }
+  document.getElementById("lyricsBtn").onclick = function () {
+    lyricsOpen = !lyricsOpen;
+    document.getElementById("lyrics").hidden = !lyricsOpen;
+    document.getElementById("lyricsSource").hidden = !lyricsOpen;
+    if (lyricsOpen) loadLyrics();
+  };
+
   function renderStatus(s) {
     lastStatus = s;
+    if (lyricsOpen && lyricsKey(s) !== lyricsFor) loadLyrics();
     document.getElementById("song").textContent = s.song || "(nothing playing)";
     document.getElementById("artistAlbum").textContent = [s.artist, s.album].filter(Boolean).join(" — ") || "-";
     var art = document.getElementById("art");
@@ -562,7 +600,7 @@ internal const val WEB_UI_HTML = """<!doctype html>
     var el = document.getElementById("browseList");
     if (!items.length) { el.textContent = "Nothing here."; return; }
     el.innerHTML = "";
-    items.forEach(function (item) {
+    items.forEach(function (item, index) {
       var row = document.createElement("div");
       row.className = "list-item";
       var meta = document.createElement("div");
@@ -593,7 +631,19 @@ internal const val WEB_UI_HTML = """<!doctype html>
         addBtn.onclick = function () {
           postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "AddToEnd" }));
         };
+        // Play this track and the rest of the folder after it. The level's own cid, not the
+        // track's: the server re-reads the level to find what comes after.
+        var fromBtn = document.createElement("button");
+        fromBtn.className = "small";
+        fromBtn.textContent = "▶…";
+        fromBtn.title = "Play from here";
+        fromBtn.onclick = function () {
+          withBusy(fromBtn, "Queuing…", function () {
+            return postQuery("/browse/playfrom", browseLevelParams(sid, cid, { mid: item.mid, index: index })).then(function () { selectTab("now"); refreshStatus(); });
+          });
+        };
         actions.appendChild(playBtn);
+        actions.appendChild(fromBtn);
         actions.appendChild(addBtn);
         row.appendChild(actions);
       }

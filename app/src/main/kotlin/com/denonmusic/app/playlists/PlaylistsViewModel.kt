@@ -4,14 +4,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.browse.QueueAction
 import com.denonmusic.app.heos.HeosPlaybackStarter
-import com.denonmusic.app.heos.HeosSession
+import com.denonmusic.app.heos.QueueBuildSupersededException
+import com.denonmusic.app.heos.playFromHereMessage
+import com.denonmusic.heos.AddCriteria
+import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.QueueTarget
 import com.denonmusic.plex.PlexPlaylist
 import com.denonmusic.plex.PlexPlaylistItem
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -142,6 +147,42 @@ class PlaylistsViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed")
             }.onSuccess {
                 _uiState.value = _uiState.value.copy(message = "${action.label}: ${item.title}")
+            }
+        }
+    }
+
+    /**
+     * Replaces the queue with the row at [index] and the rest of the playlist after it, then plays -
+     * the playlist counterpart of `BrowseViewModel.playFromHere`, with the same progress count since
+     * playback waits for the last track to be queued.
+     */
+    fun playFromHere(index: Int) {
+        val resolved = _uiState.value.selected ?: return
+        val start = resolved.tracks.getOrNull(index) ?: return
+        val slice = resolved.matchedSliceFrom(index)
+        val targets = slice.targets
+        if (targets.isEmpty()) return
+        val client = session.heosClient ?: return
+        _uiState.update { it.copy(message = "Starting from ${start.item.title}…") }
+        viewModelScope.launch {
+            val playerId = session.resolvePid() ?: run {
+                _uiState.update { it.copy(message = "No HEOS player found") }
+                return@launch
+            }
+            _uiState.update { it.copy(message = "Queuing 0/${targets.size}…") }
+            try {
+                playbackStarter.addAll(client, playerId, targets, AddCriteria.ReplaceAndPlay) { done ->
+                    if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
+                }
+                _uiState.update {
+                    it.copy(message = playFromHereMessage(start.item.title, targets.size, slice.truncated, slice.skippedUnmatched))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: QueueBuildSupersededException) {
+                // A newer request took over and reports for itself.
+            } catch (e: Exception) {
+                _uiState.update { it.copy(message = e.message ?: "Queue action failed") }
             }
         }
     }
