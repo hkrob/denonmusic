@@ -10,12 +10,21 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.33 (`versionCode` 34) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.34 (`versionCode` 35) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
+- **0.1.34** - Fixes from a `/code-review` pass over 0.1.33's server hardening. The 32-client cap
+  could be held by one LAN host trickling a byte every few seconds (the read timeout is per
+  `read()`, not per request), locking out every real client; requests now have a 15 s overall
+  deadline, and both servers cap clients per remote address as well as in total
+  (`ConnectionLimiter`, `:core:smb`). The SMB bridge had no client cap at all, and leaked its
+  `ServerSocket` when `bind` failed. A bare CR inside a line was being deleted, gluing
+  `token=sec\rret` into `token=secret`; such a line is now rejected. Bridge playback failures
+  are shown instead of swallowed. Unit-tested and CI-green; **not verified on a phone or against
+  the receiver**. Detail in the dated entry at the end of this file.
 - **0.1.33** - Security/robustness fix to the two small HTTP servers, found by a review pass rather
   than a user report. With LAN control on, `GET /status?x=%zz` crashed the app with no token:
   `URLDecoder` throws on a bad escape, the query was decoded before the token check, and an
@@ -1298,3 +1307,35 @@ Also in this release: `ci.yml`'s JVM job now runs `:core:plex:test`, which it ha
 a build gotcha from the project move: Gradle's incremental dexing state still named the old
 `/workspace/android-denonmusic` path and failed `:app:mergeLibDexDebug` with "is located outside
 the root directory"; `./gradlew clean` cleared it.
+
+## Review of 0.1.33's server hardening, and 0.1.34 (2026-12-08)
+
+A `/code-review` pass over the 0.1.33 commit found that the hardening it added had gaps of its own:
+
+- **One host could lock everyone out of LAN control.** `soTimeout` limits each `read()`, so a
+  client sending a header byte every 9 s never timed out and kept its slot until it had sent
+  `HttpRequestReader`'s 256 KB ceiling - weeks. Thirty-two such sockets filled every slot, and
+  every real client was closed at accept. `HttpRequestReader` now enforces a 15 s deadline on the
+  whole request (checked between reads, so the worst case is deadline plus one read timeout), and
+  the new `ConnectionLimiter` caps clients per remote address (8) as well as in total. One host
+  can now only fill its own share.
+- **The SMB bridge had no client cap**, despite the 0.1.33 notes saying both servers were hardened:
+  still a thread per socket on `0.0.0.0`, no auth. Now 16 in total, 8 per address. Its `start()`
+  also leaked the `ServerSocket` when `bind` threw, once per track while the bind kept failing.
+- **A bare CR was deleted rather than treated as a line end**, so `GET /status?token=sec\rret`
+  was read as `token=secret`. A CR not followed by LF now marks the line as rejected. A bad request
+  line is still a 400; a bad *header* line is dropped instead of failing the request, so a browser
+  with over 8 KB of cookies for the phone's address gets the web UI rather than a 400.
+- **A catch-all 500 could be appended to a response already being written.** The server now
+  remembers whether a response has started and only closes the socket if it has.
+- **Bridge playback failed silently.** `BridgeQueueController` swallowed a null or failing
+  `urlFor`, a missing HEOS player and a failed `play_stream`; the queue moved on and nothing
+  played. `SmbBridgeService.urlFor` now throws `BridgeUnavailableException` with a reason, which
+  shows as a snackbar on Browse and a line at the top of the bridge queue. It also resolves the
+  LAN address before opening and registering a resource, where a missing address used to leave
+  one registered for nothing.
+
+Checked by unit tests (12 new: the reader's CR, header and deadline handling, `ConnectionLimiter`,
+and per-host refusal on both servers) and CI's lint/build. Maven Central rate-limited this machine
+(HTTP 429) for the whole session, so the suite ran on CI only. Not tried on the emulator, the
+phone or against the receiver.

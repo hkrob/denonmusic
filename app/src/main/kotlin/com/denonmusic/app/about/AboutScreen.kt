@@ -53,6 +53,14 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
+    "0.1.34" to listOf(
+        "Fixed: another device on your network could lock everyone out of LAN control, or tie up " +
+            "the phone, just by holding connections open. Each device now gets a fair share, and " +
+            "slow requests are cut off.",
+        "Fixed: when playing through the SMB bridge failed (no Wi-Fi, SMB not set up, a file that " +
+            "couldn't be opened), nothing happened and nothing said why. It now tells you.",
+        "The LAN control web page now loads even if your browser sends it unusually large cookies.",
+    ),
     "0.1.33" to listOf(
         "Fixed: with LAN control switched on, another device on your network could crash the app " +
             "with a single malformed request - no password needed.",
