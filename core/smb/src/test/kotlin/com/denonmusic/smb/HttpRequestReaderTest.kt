@@ -88,7 +88,8 @@ class HttpRequestReaderTest {
 
     @Test
     fun `rejected header lines are dropped, not fatal, and the blank line still ends the headers`() {
-        val r = reader("Cookie: " + "c".repeat(100) + "\r\nX-B: a\rb\r\nRange: bytes=0-1\r\n\r\nbody", maxLineChars = 32, maxTotalChars = 512)
+        val text = "Cookie: " + "c".repeat(100) + "\r\nX-B: a\rb\r\nRange: bytes=0-1\r\n\r\nbody"
+        val r = reader(text, maxLineChars = 32, maxTotalChars = 512)
 
         assertEquals(mapOf("range" to "bytes=0-1"), r.readHeaders())
         assertFalse(r.lastLineRejected)
