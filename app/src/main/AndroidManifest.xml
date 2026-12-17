@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Lets the app hand a downloaded update APK to the system installer - see app/update/. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Lets an update this app installs itself go through without a confirm dialog (Android 12+, after the first). -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!--
       The now-playing notification and its transport buttons (app/notification/). It runs as a
@@ -66,6 +68,13 @@
             android:foregroundServiceType="dataSync" />
 
         <!-- Hands a downloaded update APK (cache/updates) to the system installer read-only. -->
+        <receiver android:name=".update.InstallResultReceiver" android:exported="false" />
+        <receiver android:name=".update.UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

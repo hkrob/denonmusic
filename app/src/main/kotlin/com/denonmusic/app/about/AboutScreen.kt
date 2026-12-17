@@ -20,6 +20,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -38,6 +40,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.denonmusic.app.BuildConfig
 import com.denonmusic.app.ui.Winamp
 import com.denonmusic.app.ui.bevel
+import com.denonmusic.app.update.ApkInstaller
 import com.denonmusic.app.update.UpdateCheckFrequency
 import com.denonmusic.app.update.UpdateConfig
 import com.denonmusic.app.update.UpdateManager
@@ -404,6 +407,30 @@ private fun UpdateSection(viewModel: UpdateViewModel) {
             }
         }
 
+        val autoInstall by viewModel.autoInstall.collectAsState()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Install updates automatically", style = Winamp.labelStyle)
+                Text(
+                    "The background check downloads and installs new versions. Android may ask you to confirm the first one.",
+                    style = Winamp.smallStyle,
+                )
+            }
+            Switch(
+                checked = autoInstall,
+                onCheckedChange = viewModel::setAutoInstall,
+                // Same pairing as Settings' switches: grey off, green-tinted on, which read apart on a real device.
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Winamp.Green,
+                    checkedTrackColor = Winamp.GreenDim,
+                    checkedBorderColor = Winamp.Green,
+                    uncheckedThumbColor = Winamp.BevelLight,
+                    uncheckedTrackColor = Winamp.Background,
+                    uncheckedBorderColor = Winamp.BevelLight,
+                ),
+            )
+        }
+
         when (val s = state) {
             is UpdateUiState.Idle -> {
                 Text("Check GitHub for a newer version.", style = Winamp.smallStyle)
@@ -450,16 +477,25 @@ private fun UpdateSection(viewModel: UpdateViewModel) {
                 Text("Downloaded version ${s.versionName}$sizeText.", style = Winamp.labelStyle, color = Winamp.Green)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = {
-                        if (UpdateManager.canInstall(context)) {
-                            UpdateManager.installApk(context, s.file)
+                        if (ApkInstaller.canInstall(context)) {
+                            viewModel.install(s.file, s.versionName)
                         } else {
                             UpdateManager.openInstallPermissionSettings(context)
                         }
                     }) { Text("INSTALL VERSION ${s.versionName}", style = Winamp.labelStyle) }
                 }
                 Text(
-                    "If prompted, allow DenonMusic to install apps, then tap Install again.",
+                    "If prompted, allow DenonMusic to install apps, then tap Install again. After that, updates " +
+                        "install by themselves.",
                     style = Winamp.smallStyle,
+                )
+            }
+
+            is UpdateUiState.Installing -> {
+                Text(
+                    "Installing ${s.versionName}… the app will close and reopen on the new version.",
+                    style = Winamp.labelStyle,
+                    color = Winamp.Green,
                 )
             }
 

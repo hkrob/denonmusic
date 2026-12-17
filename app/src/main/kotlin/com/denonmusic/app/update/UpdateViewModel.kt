@@ -20,6 +20,7 @@ sealed interface UpdateUiState {
     data class Available(val release: ReleaseInfo) : UpdateUiState
     data class Downloading(val progress: Int, val sizeBytes: Long = 0L) : UpdateUiState
     data class ReadyToInstall(val file: File, val versionName: String, val sizeBytes: Long = 0L) : UpdateUiState
+    data class Installing(val versionName: String) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }
 
@@ -78,10 +79,32 @@ class UpdateViewModel @Inject constructor(
                     _state.value = UpdateUiState.Downloading(progress, release.apkSizeBytes)
                 }
                 _state.value = UpdateUiState.ReadyToInstall(file, release.versionName, release.apkSizeBytes)
+                // One tap: install straight away when Android already allows it; otherwise the screen asks first.
+                if (ApkInstaller.canInstall(context)) install(file, release.versionName)
             } catch (e: Exception) {
                 _state.value = UpdateUiState.Error("Download failed: ${e.message}")
             }
         }
+    }
+
+    /** Hands a downloaded update to the system installer; the app restarts into the new version when it's done. */
+    fun install(file: File, versionName: String) {
+        _state.value = UpdateUiState.Installing(versionName)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                ApkInstaller.install(context, file, versionName)
+            } catch (e: Exception) {
+                _state.value = UpdateUiState.Error("Install failed: ${e.message}")
+            }
+        }
+    }
+
+    private val _autoInstall = MutableStateFlow(store.autoInstall)
+    val autoInstall: StateFlow<Boolean> = _autoInstall.asStateFlow()
+
+    fun setAutoInstall(on: Boolean) {
+        store.autoInstall = on
+        _autoInstall.value = on
     }
 
     fun reset() {

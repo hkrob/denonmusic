@@ -5,6 +5,7 @@ import androidx.core.content.edit
 
 private const val PREFS_NAME = "update_prefs"
 private const val KEY_FREQUENCY = "check_frequency"
+private const val KEY_AUTO_INSTALL = "auto_install"
 private const val KEY_LATEST_VERSION = "latest_version"
 private const val KEY_LATEST_APK_URL = "latest_apk_url"
 private const val KEY_LATEST_NOTES = "latest_notes"
@@ -18,6 +19,11 @@ class UpdatePrefsStore(context: Context) {
     var frequency: UpdateCheckFrequency
         get() = UpdateCheckFrequency.fromName(prefs.getString(KEY_FREQUENCY, null) ?: "")
         set(value) = prefs.edit { putString(KEY_FREQUENCY, value.name) }
+
+    /** Whether the background check also downloads and installs what it finds. */
+    var autoInstall: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_INSTALL, true)
+        set(value) = prefs.edit { putBoolean(KEY_AUTO_INSTALL, value) }
 
     fun saveLatestRelease(release: ReleaseInfo) {
         prefs.edit {
