@@ -56,6 +56,14 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
+    "0.1.37" to listOf(
+        "Updates now install by themselves: the background check downloads a new version and " +
+            "installs it, and from Android 12 that usually needs no tap at all. Android may ask you " +
+            "to confirm the first one. Turn it off under About -> Updates.",
+        "Download & install now installs straight away, without a second Install tap, once " +
+            "Android allows DenonMusic to install apps.",
+        "A downloaded update is checked against DenonMusic's own signing key before it's installed.",
+    ),
     "0.1.36" to listOf(
         "Fixed: another device on your network could lock everyone out of LAN control, or tie up " +
             "the phone, just by holding connections open. Each device now gets a fair share, and " +

@@ -139,7 +139,9 @@ attaching it to an issue.
 ## Releases and in-app updates
 
 Versioned releases are published to GitHub Releases and the app checks there for updates itself
-(About tab) - see `.github/workflows/README-release.md` for the full one-time signing setup.
+(About tab). Since 0.1.37 it also installs them in the background without a confirm dialog on
+Android 12+ (after the first update), checking the signing key first - see
+`.github/workflows/README-release.md` for the full one-time signing setup.
 Briefly: bump `versionCode`/`versionName` in `app/build.gradle.kts`, add a changelog entry in
 `AboutScreen.kt`, push, then run the **Release** GitHub Action
 (`gh workflow run release.yml --ref <default-branch> -f dry_run=true` first, then `dry_run=false`).

@@ -10,12 +10,22 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.36 (`versionCode` 37) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.37 (`versionCode` 38) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
+- **0.1.37** - The self-updater installs in place and in the background, as robFX's, Bus Arrivals'
+  and BP Tracker's now do. It used `ACTION_VIEW` on the APK, which always shows the system installer
+  and only works with the app on screen, and the background check only cached what it found.
+  `update/ApkInstaller` checks the download (package, newer versionCode, same signing key) and
+  commits a `PackageInstaller` session with `USER_ACTION_NOT_REQUIRED`; `UpdateCheckWorker`
+  downloads and installs when "Install updates automatically" is on (About, default on);
+  `InstallResultReceiver` opens a still-needed confirm dialog or posts a notification;
+  `UpdatedReceiver` posts "updated to x" after a background install. Declares
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION`. CI-green; **not yet run on a phone** - the first real
+  update will show whether Android skips the dialog there.
 - **0.1.36** - Fixes from a `/code-review` pass over 0.1.33's server hardening. The 32-client cap
   could be held by one LAN host trickling a byte every few seconds (the read timeout is per
   `read()`, not per request), locking out every real client; requests now have a 15 s overall
@@ -1586,3 +1596,21 @@ Checked by unit tests (12 new: the reader's CR, header and deadline handling, `C
 and per-host refusal on both servers) and CI's lint/build. Maven Central rate-limited this machine
 (HTTP 429) for the whole session, so the suite ran on CI only. Not tried on the emulator, the
 phone or against the receiver.
+
+
+## Background self-update, and 0.1.37 (2026-12-17)
+
+The user asked for the updater from another of their apps (Tricorder HK) in all their Android apps.
+Its source wasn't reachable; its published APK showed an in-app PackageInstaller flow with a
+signing-key check. The robFX and Bus Arrivals updaters already went further (background worker,
+PackageInstaller session, SHA-256), so those became the model, plus the signing-key check, and
+DenonMusic and BP Tracker - both still on `ACTION_VIEW` - were moved to it.
+
+`update/ApkInstaller.kt`, `InstallResultReceiver.kt`, `UpdatedReceiver.kt` and
+`UpdateNotifier.kt` are shared file for file with BP Tracker (package name aside); keep them in
+step. Android allows a no-dialog update only when this app is the installer of record, so the first
+update after a sideload from a browser or file manager still asks once. No SHA-256 here: the release
+check reads the Atom feed to stay off the GitHub API's per-IP limit, and the feed has no digests;
+the signing-key check plus Android's own APK signature verification cover a corrupt or swapped file.
+
+Checked by CI (lint, unit tests, debug build). Not run on the emulator or the phone.
