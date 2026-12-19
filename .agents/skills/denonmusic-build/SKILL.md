@@ -8,8 +8,9 @@ description: Load before building, testing or linting denonmusic, when Gradle or
 ## Check before pushing (CI fails on either)
 ```sh
 ./gradlew :app:testDebugUnitTest :core:heos:test :core:avr:test :core:smb:test :core:plex:test :core:data:testDebugUnitTest :server:test
-./gradlew ktlintCheck :app:lintDebug   # ktlintFormat fixes the first
+./gradlew ktlintCheck :app:lintDebug   # ktlintFormat fixes most ktlint errors; split lines over 140 chars by hand
 ```
+In the claude-code container `:server:test` fails on an inotify limit. That is the environment, not the code. Run the other modules locally and leave `:server:test` to CI, and say so in the report.
 - Keep `:core:heos`, `:core:avr`, `:core:smb`, `:core:plex` and `:server` Android-free. `settings.gradle.kts` gates `:app` and `:core:data` on an SDK being present, and CI depends on that.
 
 ## When the build breaks
