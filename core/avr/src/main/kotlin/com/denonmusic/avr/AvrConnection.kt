@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -14,13 +15,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.Writer
 import java.net.InetSocketAddress
 import java.net.Socket
+
+/** No answer in time. An [IOException] so that it can't be mistaken for the caller being cancelled. */
+class AvrTimeoutException(command: String) : IOException("the receiver did not answer $command in time")
 
 /**
  * One telnet socket to the Denon AVR control port.
@@ -50,7 +54,9 @@ class AvrConnection(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 256)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
-    private val _disconnects = MutableSharedFlow<Throwable?>(extraBufferCapacity = 8)
+    // Replayed because a socket reset right after connecting can end the reader before [AvrSession]
+    // starts listening, which left it "Connected" to nothing for good.
+    private val _disconnects = MutableSharedFlow<Throwable?>(replay = 1, extraBufferCapacity = 8)
     val disconnects: SharedFlow<Throwable?> = _disconnects.asSharedFlow()
 
     private var socket: Socket? = null
@@ -96,7 +102,8 @@ class AvrConnection(
         } catch (io: IOException) {
             failure = io
         } finally {
-            _disconnects.emit(failure)
+            runCatching { activeSocket.close() }
+            withContext(NonCancellable) { _disconnects.emit(failure) }
         }
     }
 
@@ -207,14 +214,14 @@ class AvrConnection(
                     activeWriter.flush()
                 }
             }
-            return withTimeout(timeoutMillis) {
+            return withTimeoutOrNull(timeoutMillis) {
                 while (!isDone(entry)) {
                     kotlinx.coroutines.delay(POLL_INTERVAL_MILLIS)
                 }
                 entry.snapshot()
-            }
+            } ?: throw AvrTimeoutException(command)
         } finally {
-            pendingLock.withLock { pending.remove(entry) }
+            withContext(NonCancellable) { pendingLock.withLock { pending.remove(entry) } }
         }
     }
 
