@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import com.denonmusic.app.MainActivity
 import com.denonmusic.app.R
 import com.denonmusic.app.player.PlayerStateTracker
+import com.denonmusic.app.update.ApkInstaller
 import com.denonmusic.heos.PlayState
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -143,6 +144,7 @@ class NowPlayingService : Service() {
     }
 
     override fun onDestroy() {
+        ApkInstaller.hold(TAG, false)
         tracker.detach(fromUi = false)
         mediaSession?.release()
         mediaSession = null
@@ -168,6 +170,8 @@ class NowPlayingService : Service() {
     }
 
     private fun notify(snapshot: NowPlayingSnapshot) {
+        // A background update would end this process, and with it the lock-screen controls, mid-song.
+        ApkInstaller.hold(TAG, snapshot.isPlaying)
         if (snapshot.isEmpty && started) return
         mediaSession?.publish(snapshot, art)
         val notification = build(snapshot)

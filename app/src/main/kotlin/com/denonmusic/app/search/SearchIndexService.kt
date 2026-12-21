@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.denonmusic.app.MainActivity
 import com.denonmusic.app.R
+import com.denonmusic.app.update.ApkInstaller
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -85,6 +86,8 @@ class SearchIndexService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!started) startForegroundOrFallBack(build(repository.status.value))
         if (crawlJob?.isActive != true) {
+            // A background update would end this process and lose the crawl.
+            ApkInstaller.hold("index", true)
             crawlJob = scope.launch {
                 repository.runReindex()
                 finish(repository.status.value)
@@ -98,6 +101,7 @@ class SearchIndexService : Service() {
     }
 
     override fun onDestroy() {
+        ApkInstaller.hold("index", false)
         scope.cancel()
         super.onDestroy()
     }

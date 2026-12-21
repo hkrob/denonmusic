@@ -10,12 +10,17 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.37 (`versionCode` 38) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.38 (`versionCode` 39) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
+- **0.1.38** - Background updates wait while the app is in use. 0.1.37's silent install replaces the
+  running process, so it could close the app on screen, end `NowPlayingService` mid-song or lose a
+  crawl. `ApkInstaller.inUse()` is true with a screen up or while a service holds it
+  (`ApkInstaller.hold`: playing, indexing); `UpdateCheckWorker` then returns `retry()`, asked before
+  and after the download. A tapped Install is not held back. CI-green; **not run on a phone**.
 - **0.1.37** - The self-updater installs in place and in the background, as robFX's, Bus Arrivals'
   and BP Tracker's now do. It used `ACTION_VIEW` on the APK, which always shows the system installer
   and only works with the app on screen, and the background check only cached what it found.
@@ -1614,3 +1619,12 @@ check reads the Atom feed to stay off the GitHub API's per-IP limit, and the fee
 the signing-key check plus Android's own APK signature verification cover a corrupt or swapped file.
 
 Checked by CI (lint, unit tests, debug build). Not run on the emulator or the phone.
+
+## Background updates that waited for nobody, and 0.1.38 (2026-12-22)
+
+Found in a review of robFX, which has the same updater. A `PackageInstaller` self-update kills the
+process, and 0.1.37's worker installed whenever it ran. Holds are taken for *playing*, not for the
+now-playing notification being up: a paused one can stay for days and would block updates for as long.
+LAN control is deliberately not a hold either, since it can be on permanently.
+
+Checked by CI only (lint, unit tests, debug build).

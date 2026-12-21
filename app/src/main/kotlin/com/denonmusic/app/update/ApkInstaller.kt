@@ -86,6 +86,19 @@ object ApkInstaller {
         }
     }
 
+    private val holds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Called by work that an install would cut short even with no screen up, for as long as it runs. */
+    fun hold(who: String, on: Boolean) {
+        if (on) holds.add(who) else holds.remove(who)
+    }
+
+    /**
+     * Installing replaces the running process, so it would close the app under whoever is using it. Background updates
+     * wait while this is true; tapping Install doesn't.
+     */
+    fun inUse(): Boolean = isForeground() || holds.isNotEmpty()
+
     /** Whether this process has a screen up - decides between opening a confirm dialog and posting a notification. */
     fun isForeground(): Boolean {
         val info = ActivityManager.RunningAppProcessInfo()

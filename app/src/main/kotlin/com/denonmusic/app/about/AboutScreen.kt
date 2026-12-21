@@ -56,6 +56,11 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
+    "0.1.38" to listOf(
+        "Fixed: an automatic update could close the app while you were using it, drop the lock-screen " +
+            "controls mid-song, or lose a library index part-way. Updates now wait until you've left " +
+            "the app, nothing is playing and no index is being built.",
+    ),
     "0.1.37" to listOf(
         "Updates now install by themselves: the background check downloads a new version and " +
             "installs it, and from Android 12 that usually needs no tap at all. Android may ask you " +
