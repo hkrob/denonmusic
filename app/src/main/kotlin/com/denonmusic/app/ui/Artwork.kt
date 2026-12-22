@@ -10,13 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
-
-/** Tiny in-memory cache so navigating away and back doesn't refetch the same album art every time. */
-private object ArtworkCache {
-    val byUrl = ConcurrentHashMap<String, Bitmap>()
-}
 
 /**
  * Loads [url] (a plain HTTP image, e.g. HEOS/Plex's own `image_url`) and shows it, or nothing at all
@@ -30,18 +23,8 @@ private object ArtworkCache {
 @Suppress("ProduceStateDoesNotAssignValue")
 @Composable
 fun RemoteArtwork(url: String?, modifier: Modifier = Modifier, contentDescription: String? = null) {
-    val bitmap by produceState<Bitmap?>(initialValue = url?.let { ArtworkCache.byUrl[it] }, key1 = url) {
-        if (url.isNullOrBlank()) {
-            value = null
-            return@produceState
-        }
-        ArtworkCache.byUrl[url]?.let {
-            value = it
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
-            runCatching { URL(url).openStream().use { stream -> BitmapFactory.decodeStream(stream) } }.getOrNull()
-        }?.also { ArtworkCache.byUrl[url] = it }
+    val bitmap by produceState<Bitmap?>(initialValue = url?.let(RemoteArt::cached), key1 = url) {
+        value = url?.takeIf { it.isNotBlank() }?.let { RemoteArt.load(it) }
     }
     bitmap?.let { Image(bitmap = it.asImageBitmap(), contentDescription = contentDescription, modifier = modifier) }
 }

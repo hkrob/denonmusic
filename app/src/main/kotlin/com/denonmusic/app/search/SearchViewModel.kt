@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.browse.BrowseRepository
 import com.denonmusic.app.browse.QueueAction
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.heos.queueFailureMessage
 import com.denonmusic.app.playlists.AddToPlaylistOutcome
 import com.denonmusic.app.playlists.PlaylistRepository
 import com.denonmusic.app.playlists.PlexLookupTrack
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -51,7 +53,7 @@ class SearchViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             indexRepository.status.collectLatest { status ->
-                _uiState.value = _uiState.value.copy(indexStatus = status)
+                _uiState.update { it.copy(indexStatus = status) }
             }
         }
     }
@@ -68,7 +70,7 @@ class SearchViewModel @Inject constructor(
      */
     fun reindex() {
         runCatching { SearchIndexService.start(context) }
-            .onFailure { e -> _uiState.value = _uiState.value.copy(message = "Couldn't start indexing: ${e.message}") }
+            .onFailure { e -> _uiState.update { it.copy(message = "Couldn't start indexing: ${e.message}") } }
     }
 
     /**
@@ -78,16 +80,16 @@ class SearchViewModel @Inject constructor(
      * kept anyway so a very fast typist never has an earlier query's results land after a later one's.
      */
     fun setQuery(query: String) {
-        _uiState.value = _uiState.value.copy(query = query)
+        _uiState.update { it.copy(query = query) }
         searchJob?.cancel()
         if (query.isBlank()) {
-            _uiState.value = _uiState.value.copy(results = emptyList(), isSearching = false)
+            _uiState.update { it.copy(results = emptyList(), isSearching = false) }
             return
         }
         searchJob = viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSearching = true)
+            _uiState.update { it.copy(isSearching = true) }
             val results = indexRepository.search(query)
-            _uiState.value = _uiState.value.copy(results = results, isSearching = false)
+            _uiState.update { it.copy(results = results, isSearching = false) }
         }
     }
 
@@ -102,7 +104,7 @@ class SearchViewModel @Inject constructor(
         val client = session.heosClient ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
             runCatching {
@@ -115,15 +117,15 @@ class SearchViewModel @Inject constructor(
                     criteria = action.criteria,
                 )
             }.onFailure { e ->
-                _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed")
+                _uiState.update { it.copy(message = queueFailureMessage(e)) }
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(message = "${action.label}: ${result.name}")
+                _uiState.update { it.copy(message = "${action.label}: ${result.name}") }
             }
         }
     }
 
     fun dismissMessage() {
-        _uiState.value = _uiState.value.copy(message = null)
+        _uiState.update { it.copy(message = null) }
     }
 
     /** Opens [PlaylistPickerDialog][com.denonmusic.app.playlists.PlaylistPickerDialog] for [result]
@@ -131,27 +133,29 @@ class SearchViewModel @Inject constructor(
      * add, same restriction [queue] already applies for the same reason. */
     fun startAddToPlaylist(result: SearchResult) {
         if (!result.isTrack) return
-        _uiState.value = _uiState.value.copy(addToPlaylistTarget = result, isLoadingPlaylists = true)
+        _uiState.update { it.copy(addToPlaylistTarget = result, isLoadingPlaylists = true) }
         viewModelScope.launch {
             playlistRepository.listPlaylists()
-                .onSuccess { playlists -> _uiState.value = _uiState.value.copy(isLoadingPlaylists = false, plexPlaylists = playlists) }
+                .onSuccess { playlists -> _uiState.update { it.copy(isLoadingPlaylists = false, plexPlaylists = playlists) } }
                 .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(
-                        addToPlaylistTarget = null,
-                        isLoadingPlaylists = false,
-                        message = e.message ?: "Couldn't load Plex playlists",
-                    )
+                    _uiState.update {
+                        it.copy(
+                            addToPlaylistTarget = null,
+                            isLoadingPlaylists = false,
+                            message = e.message ?: "Couldn't load Plex playlists",
+                        )
+                    }
                 }
         }
     }
 
     fun cancelAddToPlaylist() {
-        _uiState.value = _uiState.value.copy(addToPlaylistTarget = null)
+        _uiState.update { it.copy(addToPlaylistTarget = null) }
     }
 
     fun confirmAddToPlaylist(playlist: PlexPlaylist) {
         val target = _uiState.value.addToPlaylistTarget ?: return
-        _uiState.value = _uiState.value.copy(addToPlaylistTarget = null)
+        _uiState.update { it.copy(addToPlaylistTarget = null) }
         viewModelScope.launch {
             val track = PlexLookupTrack(target.name, target.artist, target.album)
             playlistRepository.addTrackToPlaylist(playlist, track)
@@ -161,9 +165,9 @@ class SearchViewModel @Inject constructor(
                         AddToPlaylistOutcome.Ambiguous -> "Couldn't tell which Plex track this is - more than one matched"
                         AddToPlaylistOutcome.NotFoundInPlex -> "Couldn't find \"${target.name}\" in your Plex library"
                     }
-                    _uiState.value = _uiState.value.copy(message = text)
+                    _uiState.update { it.copy(message = text) }
                 }
-                .onFailure { e -> _uiState.value = _uiState.value.copy(message = e.message ?: "Couldn't add to playlist") }
+                .onFailure { e -> _uiState.update { it.copy(message = e.message ?: "Couldn't add to playlist") } }
         }
     }
 }

@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,6 +29,13 @@ fun interface BridgeQueueClearer {
 
 /** Thrown to a caller of [HeosPlaybackStarter.addAll] whose queue build a newer replace took over. */
 class QueueBuildSupersededException : RuntimeException("Replaced by a newer queue request")
+
+/**
+ * What to tell the user when a queue action failed. Null when there is nothing to say: a newer
+ * request took over, and reports for itself.
+ */
+fun queueFailureMessage(e: Throwable): String? =
+    if (e is QueueBuildSupersededException) null else e.message ?: "Queue action failed"
 
 /**
  * Owns every "hand control of Now Playing back to real HEOS" action, so the rule that goes with them
@@ -75,6 +85,11 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
     private var running: Work? = null
     private val waiting = mutableListOf<Work>()
 
+    private val _isChangingQueue = MutableStateFlow(false)
+
+    /** True while queue changes are being sent - the receiver is best asked for little meanwhile. */
+    val isChangingQueue: StateFlow<Boolean> = _isChangingQueue.asStateFlow()
+
     /**
      * Runs [action] once every earlier queue change has finished, and keeps it running if the caller
      * goes away. Paced multi-part builds take a minute or more, which is what made both of these
@@ -108,6 +123,7 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
                     synchronized(stateLock) {
                         waiting.remove(work)
                         running = work
+                        _isChangingQueue.value = true
                     }
                     try {
                         val checkpoint = { if (work.superseded) throw QueueBuildSupersededException() }
@@ -117,7 +133,12 @@ class HeosPlaybackStarter @Inject constructor(private val bridgeQueue: BridgeQue
                     } catch (e: Exception) {
                         work.done.completeExceptionally(e)
                     } finally {
-                        synchronized(stateLock) { if (running === work) running = null }
+                        synchronized(stateLock) {
+                            if (running === work) {
+                                running = null
+                                _isChangingQueue.value = false
+                            }
+                        }
                     }
                 }
             }

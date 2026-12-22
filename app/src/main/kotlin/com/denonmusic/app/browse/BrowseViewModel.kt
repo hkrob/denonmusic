@@ -8,6 +8,7 @@ import com.denonmusic.app.heos.HeosPlaybackStarter
 import com.denonmusic.app.heos.PlayFromHere
 import com.denonmusic.app.heos.QueueBuildSupersededException
 import com.denonmusic.app.heos.playFromHereMessage
+import com.denonmusic.app.heos.queueFailureMessage
 import com.denonmusic.data.browse.BrowseStackEntity
 import com.denonmusic.data.settings.SettingsRepository
 import com.denonmusic.heos.AddCriteria
@@ -77,7 +78,7 @@ class BrowseViewModel @Inject constructor(
             // receiver IP" gate forever just because the host was set afterwards from Settings (or
             // picked from LAN discovery there) rather than from this screen's own entry field.
             settings.settings.map { it.avrHost }.distinctUntilChanged().collectLatest { host ->
-                _uiState.value = _uiState.value.copy(avrHost = host)
+                _uiState.update { it.copy(avrHost = host) }
                 host?.let { session.start(it) }
             }
         }
@@ -85,18 +86,18 @@ class BrowseViewModel @Inject constructor(
             // Bridge playback is started from this screen and fails after the call returns, so the
             // reason has to come back to it here or the user sees nothing at all.
             bridgeQueueController.state.map { it.error }.distinctUntilChanged().collect { error ->
-                if (error != null) _uiState.value = _uiState.value.copy(message = error)
+                if (error != null) _uiState.update { it.copy(message = error) }
             }
         }
         viewModelScope.launch {
             session.state.collectLatest { state ->
-                _uiState.value = _uiState.value.copy(connection = state)
+                _uiState.update { it.copy(connection = state) }
                 if (state is HeosConnectionState.Connected) bootstrap()
             }
         }
         viewModelScope.launch {
             browseRepository.observeStack().collectLatest { stack ->
-                _uiState.value = _uiState.value.copy(breadcrumb = stack)
+                _uiState.update { it.copy(breadcrumb = stack) }
                 // Refreshing here, not only from open()/goToBreadcrumb(), is what makes
                 // com.denonmusic.app.search.SearchViewModel.openContainer work: it pushes a path onto
                 // this same Room-backed stack from outside this view model entirely, and this is the
@@ -112,7 +113,7 @@ class BrowseViewModel @Inject constructor(
     fun setAvrHost(host: String) {
         viewModelScope.launch {
             settings.setAvrHost(host)
-            _uiState.value = _uiState.value.copy(avrHost = host)
+            _uiState.update { it.copy(avrHost = host) }
             session.start(host)
         }
     }
@@ -128,8 +129,10 @@ class BrowseViewModel @Inject constructor(
     private suspend fun bootstrap() {
         try {
             bootstrapUnsafe()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(message = "Couldn't load the library: ${e.message ?: e.toString()}")
+            _uiState.update { it.copy(message = "Couldn't load the library: ${e.message ?: e.toString()}") }
         }
     }
 
@@ -140,7 +143,7 @@ class BrowseViewModel @Inject constructor(
         if (existingStack.isEmpty()) {
             val source = sourceRepository.detectAndPersist(client)
             if (source == null) {
-                _uiState.value = _uiState.value.copy(message = "No queueable music source found. Add a share in the HEOS app.")
+                _uiState.update { it.copy(message = "No queueable music source found. Add a share in the HEOS app.") }
                 return
             }
             browseRepository.replaceStack(listOf(BrowseLevel(sid = source.sid, cid = null, displayName = source.name)))
@@ -184,16 +187,37 @@ class BrowseViewModel @Inject constructor(
         if (!force && levelKey == loadedLevel) return
         loadedLevel = levelKey
         listingJob?.cancel()
-        _uiState.value = _uiState.value.copy(isLoading = true)
+        _uiState.update { it.copy(isLoading = true) }
         listingJob = viewModelScope.launch {
-            browseRepository.listing(client, target.sid, target.cid).collectLatest { listing ->
-                _uiState.value = _uiState.value.copy(
-                    items = listing.items,
-                    isPlayableContainer = listing.isPlayableContainer,
-                    isLoading = false,
-                    itemsLevel = levelKey,
-                    itemsComplete = false,
-                )
+            try {
+                browseRepository.listing(client, target.sid, target.cid).collectLatest { listing ->
+                    _uiState.update {
+                        it.copy(
+                            items = listing.items,
+                            isPlayableContainer = listing.isPlayableContainer,
+                            isLoading = false,
+                            itemsLevel = levelKey,
+                            itemsComplete = false,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // An uncaught one ends the app. The rows on screen stay only if they are this
+                // folder's own; forgetting the level lets the next visit try again.
+                loadedLevel = null
+                _uiState.update {
+                    val shown = it.itemsLevel == levelKey
+                    it.copy(
+                        items = if (shown) it.items else emptyList(),
+                        itemsLevel = levelKey,
+                        itemsComplete = false,
+                        isLoading = false,
+                        message = "Couldn't load this folder: ${e.message ?: e}",
+                    )
+                }
+                return@launch
             }
             _uiState.update { if (it.itemsLevel == levelKey) it.copy(itemsComplete = true) else it }
         }
@@ -203,6 +227,9 @@ class BrowseViewModel @Inject constructor(
         if (session.heosClient == null) return
         val current = _uiState.value.breadcrumb.lastOrNull() ?: return
         if (!item.isContainer || (item.cid == null && item.sid == null)) return
+        // The previous folder's rows are still up while the next one loads. A second tap on one of
+        // them is a double tap, not a wish to go into a folder that isn't in the one being opened.
+        if (_uiState.value.itemsLevel != current.sid to current.cid) return
         viewModelScope.launch {
             // A row can carry its own sid instead of a cid - that's a nested source (e.g. one DLNA
             // server under the aggregate "Local Music" source) rather than a folder within the
@@ -232,16 +259,23 @@ class BrowseViewModel @Inject constructor(
         }
     }
 
+    /** One level up. */
+    fun goUp() {
+        val depth = _uiState.value.breadcrumb.size
+        if (depth > 1) goToBreadcrumb(depth - 2)
+    }
+
     fun onScroll(position: Int, index: Int, offset: Int) {
         viewModelScope.launch { browseRepository.updateScroll(position, index, offset) }
     }
 
     fun queue(item: BrowseItem, action: QueueAction) {
         val client = session.heosClient ?: return
-        val current = _uiState.value.breadcrumb.lastOrNull() ?: return
+        // The folder this row was listed from - see BrowseUiState.itemsLevel for why not the breadcrumb.
+        val (sid, cid) = _uiState.value.itemsLevel ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
             // playbackStarter, not client, because the user explicitly chose the primary HEOS-indexed
@@ -250,15 +284,15 @@ class BrowseViewModel @Inject constructor(
                 playbackStarter.addToQueue(
                     client = client,
                     pid = playerId,
-                    sid = current.sid,
-                    cid = item.cid ?: current.cid.orEmpty(),
+                    sid = item.sid ?: sid,
+                    cid = item.cid ?: if (item.sid == null) cid.orEmpty() else "",
                     mid = item.mid,
                     criteria = action.criteria,
                 )
             }.onFailure { e ->
-                _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed")
+                _uiState.update { it.copy(message = queueFailureMessage(e)) }
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(message = "${action.label}: ${item.name}")
+                _uiState.update { it.copy(message = "${action.label}: ${item.name}") }
             }
         }
     }
@@ -275,32 +309,38 @@ class BrowseViewModel @Inject constructor(
         val current = _uiState.value.breadcrumb.lastOrNull() ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
             val collected = runCatching { QueueTargetResolver.collect(client, current.sid, current.cid) }
                 .getOrElse { e ->
-                    _uiState.value = _uiState.value.copy(message = e.message ?: "Couldn't gather tracks")
+                    _uiState.update { it.copy(message = e.message ?: "Couldn't gather tracks") }
                     return@launch
                 }
             if (collected is QueueCollection.TooMany) {
-                _uiState.value = _uiState.value.copy(
-                    message = "Too many items to queue at once " +
-                        "(limit ${collected.limit}) - open a smaller folder",
-                )
+                _uiState.update {
+                    it.copy(
+                        message = "Too many items to queue at once " +
+                            "(limit ${collected.limit}) - open a smaller folder",
+                    )
+                }
                 return@launch
             }
             val targets = (collected as QueueCollection.Complete).targets
             if (targets.isEmpty()) {
-                _uiState.value = _uiState.value.copy(message = "Nothing playable found")
+                _uiState.update { it.copy(message = "Nothing playable found") }
                 return@launch
             }
-            runCatching { playbackStarter.addAll(client, playerId, targets, action.criteria) }
+            runCatching {
+                playbackStarter.addAll(client, playerId, targets, action.criteria) { done ->
+                    if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
+                }
+            }
                 .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed")
+                    _uiState.update { it.copy(message = queueFailureMessage(e)) }
                 }.onSuccess {
                     val parts = if (targets.size == 1) "" else " (${targets.size} parts)"
-                    _uiState.value = _uiState.value.copy(message = "${action.label}: ${current.displayName}$parts")
+                    _uiState.update { it.copy(message = "${action.label}: ${current.displayName}$parts") }
                 }
         }
     }
@@ -362,7 +402,7 @@ class BrowseViewModel @Inject constructor(
     }
 
     fun dismissMessage() {
-        _uiState.value = _uiState.value.copy(message = null)
+        _uiState.update { it.copy(message = null) }
     }
 
     /**
@@ -373,19 +413,20 @@ class BrowseViewModel @Inject constructor(
         val client = session.heosClient ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
-            runCatching { client.playStream(playerId, url) }
-                .onFailure { e -> _uiState.value = _uiState.value.copy(message = e.message ?: "Stream failed") }
-                .onSuccess { _uiState.value = _uiState.value.copy(message = "Streaming (degraded bridge mode)") }
+            // Outside the bridge queue, which would otherwise carry on as if it were still playing.
+            runCatching { playbackStarter.starting { client.playStream(playerId, url) } }
+                .onFailure { e -> _uiState.update { it.copy(message = e.message ?: "Stream failed") } }
+                .onSuccess { _uiState.update { it.copy(message = "Streaming (degraded bridge mode)") } }
         }
     }
 
     /** The manual "type a path" field: a one-item bridge queue, same mechanism as folder playback. */
     fun playBridgeFromSmb(path: String) {
         bridgeQueueController.replaceQueueAndPlay(listOf(path.toBridgeQueueItem()))
-        _uiState.value = _uiState.value.copy(message = "Streaming (degraded bridge mode)")
+        _uiState.update { it.copy(message = "Streaming (degraded bridge mode)") }
     }
 
     /**
@@ -397,14 +438,14 @@ class BrowseViewModel @Inject constructor(
     fun playBridgeFolder(paths: List<String>, startIndex: Int) {
         if (paths.isEmpty()) return
         bridgeQueueController.replaceQueueAndPlay(paths.map { it.toBridgeQueueItem() }, startIndex)
-        _uiState.value = _uiState.value.copy(message = "Streaming (degraded bridge mode)")
+        _uiState.update { it.copy(message = "Streaming (degraded bridge mode)") }
     }
 
     /** Appends without disturbing whatever's already playing - the browser's "add to queue" action. */
     fun addBridgeToQueue(paths: List<String>) {
         if (paths.isEmpty()) return
         bridgeQueueController.addToQueue(paths.map { it.toBridgeQueueItem() })
-        _uiState.value = _uiState.value.copy(message = "Added ${paths.size} to bridge queue")
+        _uiState.update { it.copy(message = "Added ${paths.size} to bridge queue") }
     }
 
     private fun String.toBridgeQueueItem() = BridgeQueueItem(path = this, displayName = substringAfterLast('/'))

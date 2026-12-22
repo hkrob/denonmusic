@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.denonmusic.app.bridge.BridgeQueueController
 import com.denonmusic.app.bridge.BridgeQueueState
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.heos.QueueBuildSupersededException
 import com.denonmusic.app.playlists.AddToPlaylistOutcome
 import com.denonmusic.app.playlists.PlaylistRepository
 import com.denonmusic.app.playlists.PlexLookupTrack
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.avr.SignalType
+import com.denonmusic.heos.HeosClient
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.NowPlaying
 import com.denonmusic.heos.PlayState
@@ -17,6 +19,7 @@ import com.denonmusic.heos.QueueItem
 import com.denonmusic.heos.RepeatMode
 import com.denonmusic.plex.PlexPlaylist
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,6 +106,10 @@ data class PlayerUiState(
         get() = bridgeQueue.currentItem != null
 }
 
+/** The queue once [qid] is gone: HEOS queue ids are 1-based positions, so every later row's drops by one. */
+internal fun List<QueueItem>.withoutQid(qid: Int): List<QueueItem> =
+    filterNot { it.qid == qid }.map { if (it.qid > qid) it.copy(qid = it.qid - 1) else it }
+
 /** See [PlayerViewModel.playlistPicker]. */
 data class PlaylistPickerUiState(
     val isOpen: Boolean = false,
@@ -134,6 +141,7 @@ class PlayerViewModel @Inject constructor(
     private val bridgeQueueController: BridgeQueueController,
     private val playbackStarter: HeosPlaybackStarter,
     private val tracker: PlayerStateTracker,
+    private val transport: PlaybackTransport,
     private val playlistRepository: PlaylistRepository,
 ) : ViewModel() {
 
@@ -162,46 +170,42 @@ class PlayerViewModel @Inject constructor(
         super.onCleared()
     }
 
-    fun togglePlayPause() {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        val next = if (tracker.state.value.playState == PlayState.Play) PlayState.Pause else PlayState.Play
-        viewModelScope.launch {
-            runCatching { client.setPlayState(pid, next) }
-                .onSuccess { tracker.update { it.copy(playState = next) } }
-        }
+    fun togglePlayPause() =
+        setPlayState(if (tracker.state.value.playState == PlayState.Play) PlayState.Pause else PlayState.Play)
+
+    fun stop() = setPlayState(PlayState.Stop)
+
+    private fun setPlayState(next: PlayState) = command("Couldn't change playback") { client, pid ->
+        transport.setPlayState(client, pid, next)
+        tracker.update { it.copy(playState = next) }
     }
 
-    fun playNext() {
-        if (tracker.state.value.isBridgeModeActive) return bridgeQueueController.next()
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        viewModelScope.launch { runCatching { client.playNext(pid) } }
-    }
+    fun playNext() = command("Couldn't skip", transport::next)
 
-    fun playPrevious() {
-        if (tracker.state.value.isBridgeModeActive) return bridgeQueueController.previous()
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        viewModelScope.launch { runCatching { client.playPrevious(pid) } }
-    }
+    fun playPrevious() = command("Couldn't skip", transport::previous)
 
-    fun stop() {
+    /** Runs [action] against the current player, telling the user when it fails rather than nothing. */
+    private fun command(failure: String, action: suspend (HeosClient, String) -> Unit) {
         val client = session.heosClient ?: return
         val pid = tracker.state.value.pid ?: return
         viewModelScope.launch {
-            runCatching { client.setPlayState(pid, PlayState.Stop) }
-                .onSuccess { tracker.update { it.copy(playState = PlayState.Stop) } }
+            try {
+                action(client, pid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: QueueBuildSupersededException) {
+                // A newer request took over and reports for itself.
+            } catch (e: Exception) {
+                tracker.update { it.copy(message = "$failure: ${e.message ?: e}") }
+            }
         }
     }
 
     fun toggleMute() {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
         val next = !tracker.state.value.muted
-        viewModelScope.launch {
-            runCatching { client.setMute(pid, next) }
-                .onSuccess { tracker.update { it.copy(muted = next) } }
+        command("Couldn't mute") { client, pid ->
+            client.setMute(pid, next)
+            tracker.update { it.copy(muted = next) }
         }
     }
 
@@ -211,29 +215,16 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { runCatching { client.powerStandby() } }
     }
 
-    fun setVolume(level: Int) {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        viewModelScope.launch {
-            runCatching { client.setVolume(pid, level) }
-                .onSuccess { tracker.update { it.copy(volume = level) } }
-        }
-    }
+    fun setVolume(level: Int) = tracker.setVolume(level)
 
     /**
      * For [com.denonmusic.app.MainActivity]'s hardware volume keys: relative rather than absolute,
-     * since a key press only knows "up" or "down", not a target level. Updates [tracker]
-     * optimistically before the HEOS round trip, not after like [setVolume] does - holding the key
-     * auto-repeats faster than a `set_volume` reply comes back, and reading the level from [tracker]
-     * only once it's confirmed would have every press in that window compute from the same stale
-     * value instead of stacking.
+     * since a key press only knows "up" or "down", not a target level. Does nothing until the level
+     * is known - counting from an assumed 0 turned "a little louder" into almost silent.
      */
     fun adjustVolume(step: Int) {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        val level = ((tracker.state.value.volume ?: 0) + step).coerceIn(0, 100)
-        tracker.update { it.copy(volume = level) }
-        viewModelScope.launch { runCatching { client.setVolume(pid, level) } }
+        val current = tracker.state.value.volume ?: return
+        tracker.setVolume(current + step)
     }
 
     /**
@@ -247,31 +238,25 @@ class PlayerViewModel @Inject constructor(
 
     fun setRepeat(mode: RepeatMode) {
         if (tracker.state.value.isBridgeModeActive) return bridgeQueueController.setRepeat(mode)
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
         val shuffle = tracker.state.value.shuffle ?: false
-        viewModelScope.launch {
-            runCatching { client.setPlayMode(pid, mode, shuffle) }
-                .onSuccess { tracker.update { it.copy(repeat = mode) } }
+        command("Couldn't change repeat") { client, pid ->
+            client.setPlayMode(pid, mode, shuffle)
+            tracker.update { it.copy(repeat = mode) }
         }
     }
 
     fun toggleShuffle() {
         if (tracker.state.value.isBridgeModeActive) return bridgeQueueController.toggleShuffle()
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
         val repeat = tracker.state.value.repeat ?: RepeatMode.Off
         val next = !(tracker.state.value.shuffle ?: false)
-        viewModelScope.launch {
-            runCatching { client.setPlayMode(pid, repeat, next) }
-                .onSuccess { tracker.update { it.copy(shuffle = next) } }
+        command("Couldn't change shuffle") { client, pid ->
+            client.setPlayMode(pid, repeat, next)
+            tracker.update { it.copy(shuffle = next) }
         }
     }
 
-    fun playQueueItem(qid: Int) {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        viewModelScope.launch { runCatching { playbackStarter.playQueueItem(client, pid, qid) } }
+    fun playQueueItem(qid: Int) = command("Couldn't play that track") { client, pid ->
+        playbackStarter.playQueueItem(client, pid, qid)
     }
 
     fun removeFromQueue(qid: Int) {
@@ -280,9 +265,11 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             // Optimistic removal: player_queue_changed will also fire and refresh from the receiver,
             // but that round trip is visibly slower than the swipe-to-dismiss animation it follows.
-            tracker.update { state -> state.copy(queue = state.queue.filterNot { it.qid == qid }) }
+            // Queue ids are positions, so the rows after it move up by one: left as they were, a
+            // second swipe before the refresh took out the wrong track.
+            tracker.update { it.copy(queue = it.queue.withoutQid(qid)) }
             runCatching { client.removeFromQueue(pid, listOf(qid)) }
-                .onFailure { tracker.refreshQueue(pid) }
+                .onFailure { tracker.requestQueueRefresh() }
         }
     }
 
@@ -309,6 +296,7 @@ class PlayerViewModel @Inject constructor(
         val pid = tracker.state.value.pid ?: return
         viewModelScope.launch {
             runCatching { client.clearQueue(pid) }
+                .onFailure { e -> tracker.update { it.copy(message = "Couldn't clear the queue: ${e.message ?: e}") } }
                 .onSuccess { tracker.update { it.copy(queue = emptyList()) } }
         }
     }

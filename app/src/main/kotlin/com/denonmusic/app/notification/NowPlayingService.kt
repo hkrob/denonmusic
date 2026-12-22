@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import android.support.v4.media.MediaMetadataCompat
@@ -24,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.denonmusic.app.MainActivity
 import com.denonmusic.app.R
 import com.denonmusic.app.player.PlayerStateTracker
+import com.denonmusic.app.ui.RemoteArt
 import com.denonmusic.app.update.ApkInstaller
 import com.denonmusic.heos.PlayState
 import dagger.hilt.EntryPoint
@@ -36,9 +36,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Draws the now-playing notification and turns its buttons back into receiver commands.
@@ -85,6 +82,7 @@ class NowPlayingService : Service() {
     private var shownArtUrl: String? = null
     private var art: Bitmap? = null
     private var started = false
+    private var shownContent: Pair<NowPlayingSnapshot, Bitmap?>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -102,6 +100,18 @@ class NowPlayingService : Service() {
             // paths share one optimistic-update rule - see PlayerStateTracker.seekTo.
             setCallback(
                 object : MediaSessionCompat.Callback() {
+                    // From Android 13 the system's media panel draws its buttons from this session's
+                    // actions rather than the notification's own, and headsets always did.
+                    override fun onPlay() = transport { notifier.setPlayState(PlayState.Play) }
+
+                    override fun onPause() = transport { notifier.setPlayState(PlayState.Pause) }
+
+                    override fun onSkipToNext() = transport { notifier.playNext() }
+
+                    override fun onSkipToPrevious() = transport { notifier.playPrevious() }
+
+                    override fun onStop() = stopPlayback()
+
                     override fun onSeekTo(pos: Long) {
                         scope.launch { tracker.seekTo(pos) }
                     }
@@ -117,15 +127,13 @@ class NowPlayingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> scope.launch {
+            ACTION_PLAY_PAUSE -> transport {
                 val current = notifier.snapshot.value
                 notifier.setPlayState(if (current.isPlaying) PlayState.Pause else PlayState.Play)
             }
-            ACTION_NEXT -> scope.launch { notifier.playNext() }
-            ACTION_STOP -> scope.launch {
-                notifier.setPlayState(PlayState.Stop)
-                stopSelf()
-            }
+            ACTION_PREVIOUS -> transport { notifier.playPrevious() }
+            ACTION_NEXT -> transport { notifier.playNext() }
+            ACTION_STOP -> stopPlayback()
         }
         // Going foreground has a deadline - a few seconds from startForegroundService - and
         // missing it kills the process. Waiting for the state collector to produce something first
@@ -143,7 +151,17 @@ class NowPlayingService : Service() {
         return START_STICKY
     }
 
+    private fun transport(action: suspend () -> Unit) {
+        scope.launch { action() }
+    }
+
+    private fun stopPlayback() = transport {
+        notifier.setPlayState(PlayState.Stop)
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        shade.serviceEnded()
         ApkInstaller.hold(TAG, false)
         tracker.detach(fromUi = false)
         mediaSession?.release()
@@ -155,10 +173,10 @@ class NowPlayingService : Service() {
     private fun show(snapshot: NowPlayingSnapshot) {
         if (snapshot.artUrl != shownArtUrl) {
             shownArtUrl = snapshot.artUrl
-            art = snapshot.artUrl?.let { ArtCache.byUrl[it] }
+            art = snapshot.artUrl?.let(RemoteArt::cached)
             artJob?.cancel()
             artJob = scope.launch {
-                val loaded = loadArt(snapshot.artUrl)
+                val loaded = snapshot.artUrl?.let { RemoteArt.load(it) }
                 // Only repaint if the track has not moved on while the image was downloading.
                 if (loaded != null && notifier.snapshot.value.artUrl == snapshot.artUrl) {
                     art = loaded
@@ -174,6 +192,11 @@ class NowPlayingService : Service() {
         ApkInstaller.hold(TAG, snapshot.isPlaying)
         if (snapshot.isEmpty && started) return
         mediaSession?.publish(snapshot, art)
+        // The position moves every second and is the session's to show; the notification itself
+        // only changes with the track.
+        val content = snapshot.copy(positionMillis = 0, durationMillis = 0) to art
+        if (started && content == shownContent) return
+        shownContent = content
         val notification = build(snapshot)
         if (started) {
             // startForeground below is allowed without POST_NOTIFICATIONS, but these later updates
@@ -256,15 +279,16 @@ class NowPlayingService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setOngoing(snapshot.isPlaying)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", command(ACTION_PREVIOUS))
             .addAction(playPauseIcon, playPauseLabel, command(ACTION_PLAY_PAUSE))
             .addAction(android.R.drawable.ic_media_next, "Next", command(ACTION_NEXT))
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", command(ACTION_STOP))
             .setStyle(
                 androidx.media.app.NotificationCompat.MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
-                    // Play/pause and next stay visible on the collapsed notification; stop is one
+                    // Previous, play/pause and next stay visible on the collapsed notification; stop is one
                     // expand away, since it is the one press here that is not easily undone.
-                    .setShowActionsInCompactView(0, 1)
+                    .setShowActionsInCompactView(0, 1, 2)
                     .setShowCancelButton(true)
                     .setCancelButtonIntent(command(ACTION_STOP)),
             )
@@ -292,6 +316,9 @@ class NowPlayingService : Service() {
             PlaybackStateCompat.Builder()
                 .setActions(
                     PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
                         PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                         PlaybackStateCompat.ACTION_STOP or
                         PlaybackStateCompat.ACTION_SEEK_TO,
@@ -315,14 +342,6 @@ class NowPlayingService : Service() {
         )
     }
 
-    private suspend fun loadArt(url: String?): Bitmap? {
-        if (url.isNullOrBlank()) return null
-        ArtCache.byUrl[url]?.let { return it }
-        return withContext(Dispatchers.IO) {
-            runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it) } }.getOrNull()
-        }?.also { ArtCache.byUrl[url] = it }
-    }
-
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(CHANNEL_ID, "Now playing", NotificationManager.IMPORTANCE_LOW).apply {
@@ -333,16 +352,12 @@ class NowPlayingService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    /** Small and bounded: album art for the handful of tracks a listening session actually shows. */
-    private object ArtCache {
-        val byUrl = ConcurrentHashMap<String, Bitmap>()
-    }
-
     companion object {
         private const val TAG = "NowPlayingService"
         private const val CHANNEL_ID = "now_playing"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_PLAY_PAUSE = "com.denonmusic.app.PLAY_PAUSE"
+        private const val ACTION_PREVIOUS = "com.denonmusic.app.PREVIOUS"
         private const val ACTION_NEXT = "com.denonmusic.app.NEXT"
         private const val ACTION_STOP = "com.denonmusic.app.STOP"
 

@@ -1,9 +1,12 @@
 package com.denonmusic.app.notification
 
-import com.denonmusic.app.bridge.BridgeQueueController
+import android.util.Log
+import com.denonmusic.app.player.PlaybackTransport
 import com.denonmusic.app.player.PlayerUiState
+import com.denonmusic.heos.HeosClient
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.PlayState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,9 +38,7 @@ data class NowPlayingSnapshot(
  * The bridge between the app's player state and the notification-shade controls.
  *
  * A singleton rather than part of `PlayerViewModel` because the service that draws the notification
- * outlives any one screen, and because the transport calls belong in exactly one place: the view
- * model delegates its own play/pause/next/stop here rather than keeping a parallel copy, so the
- * shade and the in-app controls can never drift apart in behaviour.
+ * outlives any one screen.
  *
  * Note what this deliberately does *not* do: poll. It mirrors whatever `PlayerViewModel` last
  * published, because that view model already owns the receiver's event subscription and resync
@@ -48,7 +49,7 @@ data class NowPlayingSnapshot(
 @Singleton
 class NowPlayingNotifier @Inject constructor(
     private val session: HeosSession,
-    private val bridgeQueueController: BridgeQueueController,
+    private val transport: PlaybackTransport,
 ) {
 
     private val _snapshot = MutableStateFlow(NowPlayingSnapshot())
@@ -88,29 +89,24 @@ class NowPlayingNotifier @Inject constructor(
     /** Clears the shade - the app is shutting down and can no longer keep the controls honest. */
     fun clear() = _snapshot.update { NowPlayingSnapshot() }
 
-    // -- transport, shared with PlayerViewModel so there is only one implementation ---------
+    // -- transport, see PlaybackTransport ---------------------------------------------------
 
-    suspend fun setPlayState(state: PlayState) {
+    suspend fun setPlayState(state: PlayState) = command { client, pid -> transport.setPlayState(client, pid, state) }
+
+    suspend fun playNext() = command(transport::next)
+
+    suspend fun playPrevious() = command(transport::previous)
+
+    /** Best-effort: a button in the shade has nowhere to show an error, and the state says enough. */
+    private suspend fun command(action: suspend (HeosClient, String) -> Unit) {
         val client = session.heosClient ?: return
         val pid = _snapshot.value.pid ?: return
-        runCatching { client.setPlayState(pid, state) }
-    }
-
-    /**
-     * In bridge mode the receiver is playing a single `play_stream` with no queue behind it, so
-     * "next" has to step this app's own client-side queue instead of the receiver's.
-     */
-    suspend fun playNext() {
-        if (_snapshot.value.isBridgeMode) return bridgeQueueController.next()
-        val client = session.heosClient ?: return
-        val pid = _snapshot.value.pid ?: return
-        runCatching { client.playNext(pid) }
-    }
-
-    suspend fun playPrevious() {
-        if (_snapshot.value.isBridgeMode) return bridgeQueueController.previous()
-        val client = session.heosClient ?: return
-        val pid = _snapshot.value.pid ?: return
-        runCatching { client.playPrevious(pid) }
+        try {
+            action(client, pid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("NowPlayingNotifier", "Transport command failed", e)
+        }
     }
 }

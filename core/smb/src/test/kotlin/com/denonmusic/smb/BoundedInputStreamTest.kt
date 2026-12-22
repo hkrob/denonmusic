@@ -12,8 +12,7 @@ class BoundedInputStreamTest {
     @Test
     fun `an MP3 with cover art larger than the read limit still parses`() {
         val art = 100_000
-        val size =
-            byteArrayOf((art shr 21 and 0x7F).toByte(), (art shr 14 and 0x7F).toByte(), (art shr 7 and 0x7F).toByte(), (art and 0x7F).toByte())
+        val size = ByteArray(4) { i -> (art shr (7 * (3 - i)) and 0x7F).toByte() } // syncsafe
         val file = "ID3".toByteArray() + byteArrayOf(3, 0, 0) + size + ByteArray(art) + TestFixtures.mp3Cbr(bitrateIndex = 9)
 
         assertEquals(128, Mp3HeaderParser.parse(bounded(file))?.bitrateKbps)

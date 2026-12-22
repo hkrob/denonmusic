@@ -11,6 +11,7 @@ import com.denonmusic.app.lyrics.LyricsOutcome
 import com.denonmusic.app.lyrics.LyricsRepository
 import com.denonmusic.app.lyrics.LyricsTrack
 import com.denonmusic.app.media.MediaInfoRepository
+import com.denonmusic.app.player.PlaybackTransport
 import com.denonmusic.app.player.PlayerStateTracker
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.avr.BitPerfectPolicy
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -72,6 +74,7 @@ class LanControlManager @Inject constructor(
     private val mediaInfoRepository: MediaInfoRepository,
     private val bridgeQueueController: BridgeQueueController,
     private val playbackStarter: HeosPlaybackStarter,
+    private val transport: PlaybackTransport,
     private val bitPerfectPolicyController: BitPerfectPolicyController,
     private val lyricsRepository: LyricsRepository,
     // Lazy: PlayerStateTracker itself depends on this class. Only read for the playing track's length.
@@ -101,6 +104,7 @@ class LanControlManager @Inject constructor(
     val status: StateFlow<LanControlStatus> = _status.asStateFlow()
 
     /** Idempotent - safe to call from every place that might be the first thing running this launch. */
+    @Synchronized
     fun ensureStarted() {
         if (started) return
         started = true
@@ -180,19 +184,11 @@ class LanControlManager @Inject constructor(
             "GET" to "/status" -> statusResponse(client, pid)
             "GET" to "/lyrics" -> lyricsResponse(client, pid)
             "GET" to "/queue" -> queueResponse(client, pid)
-            "POST" to "/play" -> ok { client.setPlayState(pid, PlayState.Play) }
-            "POST" to "/pause" -> ok { client.setPlayState(pid, PlayState.Pause) }
-            "POST" to "/stop" -> ok { client.setPlayState(pid, PlayState.Stop) }
-            // A play_stream track has no real HEOS queue behind it, so - same as PlayerViewModel.playNext/
-            // playPrevious - skip has to step the bridge's own client-side queue instead while it's what's
-            // actually driving the receiver; the real player/play_next would silently act on whatever real
-            // queue was last loaded, not the bridge track the user (and the phone app) currently sees.
-            "POST" to "/next" -> ok {
-                if (bridgeQueueController.state.value.currentItem != null) bridgeQueueController.next() else client.playNext(pid)
-            }
-            "POST" to "/previous" -> ok {
-                if (bridgeQueueController.state.value.currentItem != null) bridgeQueueController.previous() else client.playPrevious(pid)
-            }
+            "POST" to "/play" -> ok { transport.setPlayState(client, pid, PlayState.Play) }
+            "POST" to "/pause" -> ok { transport.setPlayState(client, pid, PlayState.Pause) }
+            "POST" to "/stop" -> ok { transport.setPlayState(client, pid, PlayState.Stop) }
+            "POST" to "/next" -> ok { transport.next(client, pid) }
+            "POST" to "/previous" -> ok { transport.previous(client, pid) }
             "POST" to "/volume" -> withIntParam(request, "level") { level -> client.setVolume(pid, level) }
             "POST" to "/mute" -> withBoolParam(request, "on") { on -> client.setMute(pid, on) }
             // Via playbackStarter, which relinquishes the bridge queue's ownership of Now
@@ -251,6 +247,7 @@ class LanControlManager @Inject constructor(
         val nowPlaying = runCatching { client.getNowPlaying(pid) }.getOrNull()
         val playState = runCatching { client.getPlayState(pid) }.getOrNull()
         val volume = runCatching { client.getVolume(pid) }.getOrNull()
+        val muted = runCatching { client.getMute(pid) }.getOrNull()
         val playMode = runCatching { client.getPlayMode(pid) }.getOrNull()
         val avrClient = avrSession.avrClient
         val power = avrClient?.let { runCatching { it.powerState() }.getOrNull() }
@@ -269,6 +266,7 @@ class LanControlManager @Inject constructor(
             append(""""imageUrl":${jsonString(nowPlaying?.imageUrl)},""")
             append(""""playState":${jsonString(playState?.wire)},""")
             append(""""volume":${volume ?: "null"},""")
+            append(""""muted":${muted ?: "null"},""")
             append(""""repeat":${jsonString(playMode?.repeat?.wire)},""")
             append(""""shuffle":${playMode?.shuffle ?: "null"},""")
             append(""""avrPower":${jsonString(power?.name)},""")
@@ -287,7 +285,9 @@ class LanControlManager @Inject constructor(
     }
 
     private suspend fun queueResponse(client: HeosClient, pid: String): LanControlResponse {
-        val items = runCatching { client.getQueue(pid) }.getOrDefault(emptyList())
+        // While this app is adding to the queue, only the first page - see PlayerStateTracker.refreshQueue.
+        // A failure is reported as one: an empty list would say the queue is empty.
+        val items = if (playbackStarter.isChangingQueue.value) client.getQueue(pid) else client.getWholeQueue(pid)
         val json = items.joinToString(prefix = "[", postfix = "]") { it.toJson() }
         return LanControlResponse.ok(json)
     }
@@ -344,15 +344,20 @@ class LanControlManager @Inject constructor(
         val sid = request.query["sid"] ?: sourceRepository.resolveCachedSid(client)
             ?: return LanControlResponse(503, """{"error":"no queueable music source found"}""")
         val cid = request.query["cid"]
-        val page = runCatching { client.browse(sid, cid) }.getOrElse { e ->
+        // Every page: one alone is the first 50 or 100 rows, and the web UI has no way to ask for more.
+        val pages = try {
+            client.browseAll(sid, cid).toList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             return LanControlResponse(500, """{"error":${jsonString(e.message ?: "browse failed")}}""")
         }
         val json = buildString {
             append("{")
             append(""""sid":${jsonString(sid)},""")
             append(""""cid":${jsonString(cid)},""")
-            append(""""isPlayableContainer":${page.isPlayableContainer},""")
-            append(""""items":${page.items.joinToString(prefix = "[", postfix = "]") { it.toJson() }}""")
+            append(""""isPlayableContainer":${pages.any { it.isPlayableContainer }},""")
+            append(""""items":${pages.flatMap { it.items }.joinToString(prefix = "[", postfix = "]") { it.toJson() }}""")
             append("}")
         }
         return LanControlResponse.ok(json)

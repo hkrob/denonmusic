@@ -10,6 +10,8 @@ import com.denonmusic.data.browse.toCacheJson
 import com.denonmusic.heos.BrowseItem
 import com.denonmusic.heos.BrowseOption
 import com.denonmusic.heos.HeosClient
+import com.denonmusic.heos.HeosCommandException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import javax.inject.Inject
@@ -113,9 +115,10 @@ class BrowseRepository @Inject constructor(
     }
 
     /**
-     * Tries the deepest cached level first; on *any* failure - a missing-entity error (server
-     * reindexed, share renamed), a busy/system HEOS error, a timeout, whatever - pops one level and
-     * retries, so a stale restore lands you somewhere real instead of at an error screen.
+     * Tries the deepest cached level first; when the receiver refuses it (server reindexed, share
+     * renamed) pops one level and retries, so a stale restore lands you somewhere real instead of at
+     * an error screen. No answer at all - a dropped connection, a timeout - says nothing about the
+     * folder, so the place is kept: popping for that lost it on every network blip.
      *
      * This must never let an exception escape: it runs unconditionally on every reconnect (see
      * [BrowseViewModel]'s bootstrap), so anything thrown here previously became a permanent
@@ -129,7 +132,9 @@ class BrowseRepository @Inject constructor(
         while (stack.isNotEmpty()) {
             val deepest = stack.last()
             val resolved = runCatching { client.browse(deepest.sid, deepest.cid?.takeIf { it.isNotEmpty() }, 0, 0) }
-            if (resolved.isSuccess) return stack
+            val failure = resolved.exceptionOrNull() ?: return stack
+            if (failure is CancellationException) throw failure
+            if (failure !is HeosCommandException) return stack
             stack = stack.dropLast(1)
             stackDao.truncateAfter(stack.lastIndex)
         }

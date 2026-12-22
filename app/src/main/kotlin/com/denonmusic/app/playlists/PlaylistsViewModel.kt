@@ -6,6 +6,7 @@ import com.denonmusic.app.browse.QueueAction
 import com.denonmusic.app.heos.HeosPlaybackStarter
 import com.denonmusic.app.heos.QueueBuildSupersededException
 import com.denonmusic.app.heos.playFromHereMessage
+import com.denonmusic.app.heos.queueFailureMessage
 import com.denonmusic.heos.AddCriteria
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.QueueTarget
@@ -44,11 +45,11 @@ class PlaylistsViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.update { it.copy(isLoading = true) }
             repository.listPlaylists()
-                .onSuccess { playlists -> _uiState.value = _uiState.value.copy(isLoading = false, playlists = playlists) }
+                .onSuccess { playlists -> _uiState.update { it.copy(isLoading = false, playlists = playlists) } }
                 .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(isLoading = false, message = e.message ?: "Couldn't load playlists")
+                    _uiState.update { it.copy(isLoading = false, message = e.message ?: "Couldn't load playlists") }
                 }
         }
     }
@@ -82,15 +83,15 @@ class PlaylistsViewModel @Inject constructor(
 
     fun open(playlist: PlexPlaylist) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.update { it.copy(isLoading = true) }
             repository.resolve(playlist)
-                .onSuccess { resolved -> _uiState.value = _uiState.value.copy(isLoading = false, selected = resolved) }
-                .onFailure { e -> _uiState.value = _uiState.value.copy(isLoading = false, message = e.message ?: "Couldn't load playlist") }
+                .onSuccess { resolved -> _uiState.update { it.copy(isLoading = false, selected = resolved) } }
+                .onFailure { e -> _uiState.update { it.copy(isLoading = false, message = e.message ?: "Couldn't load playlist") } }
         }
     }
 
     fun closePlaylist() {
-        _uiState.value = _uiState.value.copy(selected = null)
+        _uiState.update { it.copy(selected = null) }
     }
 
     /**
@@ -103,21 +104,25 @@ class PlaylistsViewModel @Inject constructor(
         val resolved = _uiState.value.selected ?: return
         val targets = resolved.matchedTargets
         if (targets.isEmpty()) {
-            _uiState.value = _uiState.value.copy(message = "Nothing in this playlist matched the search index")
+            _uiState.update { it.copy(message = "Nothing in this playlist matched the search index") }
             return
         }
         val client = session.heosClient ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
-            runCatching { playbackStarter.addAll(client, playerId, targets, action.criteria) }
-                .onFailure { e -> _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed") }
+            runCatching {
+                playbackStarter.addAll(client, playerId, targets, action.criteria) { done ->
+                    if (targets.size > 1) _uiState.update { it.copy(message = "Queuing $done/${targets.size}…") }
+                }
+            }
+                .onFailure { e -> _uiState.update { it.copy(message = queueFailureMessage(e)) } }
                 .onSuccess {
                     val skipped = resolved.tracks.size - targets.size
                     val note = if (skipped > 0) " ($skipped of ${resolved.tracks.size} not matched)" else ""
-                    _uiState.value = _uiState.value.copy(message = "${action.label}: ${resolved.playlist.title}$note")
+                    _uiState.update { it.copy(message = "${action.label}: ${resolved.playlist.title}$note") }
                 }
         }
     }
@@ -131,7 +136,7 @@ class PlaylistsViewModel @Inject constructor(
         val client = session.heosClient ?: return
         viewModelScope.launch {
             val playerId = session.resolvePid() ?: run {
-                _uiState.value = _uiState.value.copy(message = "No HEOS player found")
+                _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
             runCatching {
@@ -144,9 +149,9 @@ class PlaylistsViewModel @Inject constructor(
                     criteria = action.criteria,
                 )
             }.onFailure { e ->
-                _uiState.value = _uiState.value.copy(message = e.message ?: "Queue action failed")
+                _uiState.update { it.copy(message = queueFailureMessage(e)) }
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(message = "${action.label}: ${item.title}")
+                _uiState.update { it.copy(message = "${action.label}: ${item.title}") }
             }
         }
     }
@@ -188,6 +193,6 @@ class PlaylistsViewModel @Inject constructor(
     }
 
     fun dismissMessage() {
-        _uiState.value = _uiState.value.copy(message = null)
+        _uiState.update { it.copy(message = null) }
     }
 }

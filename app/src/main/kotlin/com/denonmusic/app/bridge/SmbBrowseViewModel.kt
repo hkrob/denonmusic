@@ -9,6 +9,7 @@ import com.denonmusic.smb.SmbEntry
 import com.denonmusic.smb.SmbOverlay
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,7 @@ class SmbBrowseViewModel @Inject constructor(
 
     private var overlay: SmbOverlay? = null
     private var lastCredentials: SmbCredentials? = null
+    private var loadJob: Job? = null
 
     /**
      * Resolves credentials and loads the last-browsed folder (the share root on a first visit).
@@ -104,7 +106,9 @@ class SmbBrowseViewModel @Inject constructor(
 
     private fun load(segments: List<String>) {
         val activeOverlay = overlay ?: return
-        viewModelScope.launch {
+        // One folder at a time: a slow listing of the last one must not land in this one.
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(pathSegments = segments, isLoading = true, error = null)
             val path = segments.joinToString("/")
             val entries = withContext(Dispatchers.IO) {

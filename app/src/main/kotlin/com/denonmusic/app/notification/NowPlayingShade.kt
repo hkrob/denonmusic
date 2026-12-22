@@ -49,6 +49,12 @@ class NowPlayingShade @Inject constructor(@ApplicationContext private val contex
         _status.value = status
     }
 
+    /** The service ended itself, on Stop say. Without this the next [setShowing] thought it was up. */
+    fun serviceEnded() {
+        showing = false
+        _status.value = ShadeStatus.Idle
+    }
+
     fun setShowing(show: Boolean) {
         if (show == showing) return
         showing = show
