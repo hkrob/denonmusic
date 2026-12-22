@@ -1,15 +1,21 @@
 package com.denonmusic.heos
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 sealed interface HeosConnectionState {
@@ -34,18 +40,36 @@ class HeosSession(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var eventConnection: HeosConnection? = null
-    private var commandConnection: HeosConnection? = null
-    private var client: HeosClient? = null
-    private var sessionJob: kotlinx.coroutines.Job? = null
+    /** The two sockets of one connected session, published and withdrawn as one. */
+    private class Live(val events: HeosConnection, val commands: HeosConnection) {
+        val client = HeosClient(commands)
+
+        fun shutdown() {
+            runCatching { events.shutdown() }
+            runCatching { commands.shutdown() }
+        }
+    }
+
+    private val lock = Any()
+
+    @Volatile private var live: Live? = null
+    private var sessionJob: Job? = null
+    private var requestedHost: String? = null
+
+    /**
+     * Which [start] is the current one. A replaced run can't be waited for - a blocking connect
+     * ignores cancellation for up to its whole timeout - so it goes on for a while, and without this
+     * its last words ("failed", no client) landed on top of the session that had replaced it.
+     */
+    private var generation = 0
 
     private val _state = MutableStateFlow<HeosConnectionState>(HeosConnectionState.Disconnected)
     val state: StateFlow<HeosConnectionState> = _state.asStateFlow()
 
     /** Null until a command connection exists; commands throw naturally if used before that. */
-    val heosClient: HeosClient? get() = client
+    val heosClient: HeosClient? get() = live?.client
 
-    val events: SharedFlow<HeosFrame>? get() = eventConnection?.events
+    val events: SharedFlow<HeosFrame>? get() = live?.events?.events
 
     @Volatile
     private var _lastKnownPid: String? = null
@@ -73,68 +97,85 @@ class HeosSession(
      * left for a per-surface cache to grow back.
      */
     suspend fun resolvePid(): String? {
-        val client = client ?: return null
+        val client = heosClient ?: return null
         val pid = runCatching { client.getPlayers() }.getOrNull()?.firstOrNull()?.pid
         _lastKnownPid = pid
         return pid
     }
 
-    fun start(host: String) {
-        if (_state.value.let { it is HeosConnectionState.Connected && it.host == host }) return
-        sessionJob?.cancel()
-        sessionJob = scope.launch { runSession(host) }
+    /**
+     * Connects to [host] and keeps reconnecting. A no-op while already connected or connecting there,
+     * which is what lets every screen that needs a session ask for one; while waiting out a backoff it
+     * tries again at once.
+     */
+    fun start(host: String) = synchronized(lock) {
+        val current = _state.value
+        val underWay = current is HeosConnectionState.Connected || current is HeosConnectionState.Connecting
+        if (underWay && requestedHost == host && sessionJob?.isActive == true) return@synchronized
+        endCurrent()
+        requestedHost = host
+        val mine = generation
+        // Before the job runs, so that nobody sees the old host's state in between.
+        _state.value = HeosConnectionState.Connecting
+        sessionJob = scope.launch { runSession(host, mine) }
     }
 
-    fun stop() {
-        sessionJob?.cancel()
-        sessionJob = null
-        eventConnection?.shutdown()
-        commandConnection?.shutdown()
-        client = null
-        _lastKnownPid = null
+    fun stop() = synchronized(lock) {
+        endCurrent()
         _state.value = HeosConnectionState.Disconnected
     }
 
-    private suspend fun runSession(host: String) {
+    /** Call with [lock] held. */
+    private fun endCurrent() {
+        generation++
+        sessionJob?.cancel()
+        sessionJob = null
+        requestedHost = null
+        live?.shutdown()
+        live = null
+        _lastKnownPid = null
+    }
+
+    /** Runs [block] only if [mine] is still the session anyone wants; false if it was replaced. */
+    private fun ifCurrent(mine: Int, block: () -> Unit): Boolean = synchronized(lock) {
+        (mine == generation).also { if (it) block() }
+    }
+
+    private suspend fun runSession(host: String, mine: Int) {
         var attempt = 0
-        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            _state.value = HeosConnectionState.Connecting
-            // Held as locals as well as fields so the cleanup below can reach a connection that was
-            // opened but never published - the second connect(), or the change-event registration,
-            // failing used to abandon the first socket (and its scope) with nothing left pointing at it.
-            var events: HeosConnection? = null
-            var commands: HeosConnection? = null
-            try {
-                events = HeosConnection(host, port)
-                commands = HeosConnection(host, port)
-                events.connect()
-                commands.connect()
-                events.command("system", "register_for_change_events", listOf("enable" to "on"))
+        while (currentCoroutineContext().isActive) {
+            ifCurrent(mine) { _state.value = HeosConnectionState.Connecting }
+            val session = Live(HeosConnection(host, port), HeosConnection(host, port))
+            val reason = try {
+                session.events.connect()
+                session.commands.connect()
+                session.events.command("system", "register_for_change_events", listOf("enable" to "on"))
 
-                eventConnection = events
-                commandConnection = commands
-                client = HeosClient(commands)
+                val published = ifCurrent(mine) {
+                    live = session
+                    _state.value = HeosConnectionState.Connected(host)
+                }
+                if (!published) return
                 attempt = 0
-                _state.value = HeosConnectionState.Connected(host)
-
-                heartbeatLoop(commands, events)
-                // heartbeatLoop only returns when a connection has failed. Saying so explicitly
-                // matters: without it the state stayed Connected(host) for the whole backoff delay
-                // below, so `state` claimed a live session while `heosClient` was already null, and
-                // start(host) - which early-returns on Connected(host) - refused to reconnect.
-                _state.value = HeosConnectionState.Failed(host, "connection lost")
-            } catch (t: Throwable) {
-                _state.value = HeosConnectionState.Failed(host, t.message ?: t.toString())
+                heartbeatUntilLost(session)
+                "connection lost"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: e.toString()
             } finally {
-                // shutdown, not close: each HeosConnection owns a CoroutineScope that close() leaves
-                // running, so a reconnect loop on a flaky network leaked two of them per attempt.
-                runCatching { events?.shutdown() }
-                runCatching { commands?.shutdown() }
-                eventConnection = null
-                commandConnection = null
-                client = null
-                _lastKnownPid = null
+                // Whether or not it was ever published: a second connect() failing used to abandon
+                // the first socket with nothing left pointing at it. shutdown, not close: each
+                // connection owns a CoroutineScope that close() leaves running.
+                session.shutdown()
+                ifCurrent(mine) {
+                    live = null
+                    _lastKnownPid = null
+                }
             }
+            // Said before the backoff, not after: start(host) returns early on Connected, so a state
+            // still claiming that for the length of the delay refused to reconnect.
+            ifCurrent(mine) { _state.value = HeosConnectionState.Failed(host, reason) }
 
             attempt++
             val backoffMs = (BASE_BACKOFF_MS * (1 shl attempt.coerceAtMost(5)))
@@ -144,24 +185,34 @@ class HeosSession(
     }
 
     /**
+     * Returns once either socket is gone - at once if it was closed, or at the next failed heartbeat
+     * if it died without saying so.
+     *
      * Watches both sockets, not just the command one - "Now Playing loses sync" was traced to the
      * event connection silently dying (a router NAT timeout, a WiFi blip that only clips one of the
-     * two sockets) while `commands.isConnected` stayed true, since a closed local socket object says
-     * nothing about whether the far end is still actually delivering anything. Once that happens,
-     * `player_state_changed`/`_progress` events just stop arriving forever with no error anywhere -
-     * the UI freezes on whatever it last knew, while the receiver itself keeps moving.
+     * two sockets) while the command one stayed up. `player_state_changed`/`_progress` events then
+     * just stop arriving forever with no error anywhere - the UI freezes on whatever it last knew,
+     * while the receiver itself keeps moving.
      *
      * `heart_beat` doubles as a liveness probe here: sending it and awaiting the reply on the *event*
-     * connection (not just the command one) forces a real round trip on that exact socket, so a dead
-     * one surfaces as a timeout/IOException instead of staying invisible. A failure here ends the
-     * loop, which sends [runSession] into its existing reconnect-with-backoff path for both sockets.
+     * connection too forces a real round trip on that exact socket, so a dead one surfaces as a
+     * timeout/IOException instead of staying invisible.
      */
-    private suspend fun heartbeatLoop(commands: HeosConnection, events: HeosConnection) {
-        while (commands.isConnected && events.isConnected) {
-            delay(HEARTBEAT_INTERVAL_MS)
-            if (!commands.isConnected || !events.isConnected) break
-            runCatching { commands.command("system", "heart_beat") }.onFailure { return }
-            runCatching { events.command("system", "heart_beat") }.onFailure { return }
+    private suspend fun heartbeatUntilLost(session: Live) {
+        while (true) {
+            val lost = withTimeoutOrNull(HEARTBEAT_INTERVAL_MS) {
+                merge(session.commands.disconnects, session.events.disconnects).first()
+                true
+            }
+            if (lost == true) return
+            try {
+                session.commands.command("system", "heart_beat")
+                session.events.command("system", "heart_beat")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return
+            }
         }
     }
 

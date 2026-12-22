@@ -234,13 +234,11 @@ private val NUMERIC_XML_ENTITY = Regex("&#(x[0-9a-fA-F]+|[0-9]+);")
 internal fun xmlUnescape(value: String): String {
     if ('&' !in value) return value
     val named = value
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
-    if ('#' !in named) return named
-    return NUMERIC_XML_ENTITY.replace(named) { match ->
+    val numbered = if ('#' !in named) named else NUMERIC_XML_ENTITY.replace(named) { match ->
         val body = match.groupValues[1]
         val codePoint = if (body.startsWith("x", ignoreCase = true)) {
             body.substring(1).toIntOrNull(16)
@@ -249,6 +247,8 @@ internal fun xmlUnescape(value: String): String {
         }
         codePoint?.let { runCatching { String(Character.toChars(it)) }.getOrNull() } ?: match.value
     }
+    // Last, so that text which really says "&lt;" (sent as "&amp;lt;") isn't decoded twice.
+    return numbered.replace("&amp;", "&")
 }
 
 internal fun JsonObject.int(key: String): Int? = str(key)?.toIntOrNull()

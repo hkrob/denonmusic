@@ -1,6 +1,7 @@
 package com.denonmusic.avr
 
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -34,9 +35,9 @@ class AvrClient(private val connection: AvrConnection) {
      */
     suspend fun ensureOnAndSelected(inputMnemonic: String, powerOnTimeoutMillis: Long = 8_000) {
         if (powerState() == PowerState.Standby) {
-            powerOn()
             withTimeoutOrNull(powerOnTimeoutMillis) {
-                connection.events.first { it.startsWith(PowerState.On.wire) }
+                // Listening before sending: the echo can beat a subscription made afterwards.
+                connection.events.onSubscription { powerOn() }.first { it.startsWith(PowerState.On.wire) }
             }
         }
         mainZoneOn()

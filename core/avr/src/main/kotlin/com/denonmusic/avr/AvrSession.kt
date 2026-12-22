@@ -1,8 +1,11 @@
 package com.denonmusic.avr
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,67 +35,97 @@ class AvrSession(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var connection: AvrConnection? = null
-    private var client: AvrClient? = null
-    private var transportClient: AvTransportClient? = null
-    private var sessionJob: kotlinx.coroutines.Job? = null
+    private class Live(val connection: AvrConnection) {
+        val client = AvrClient(connection)
+    }
+
+    private val lock = Any()
+
+    @Volatile private var live: Live? = null
+
+    @Volatile private var transportClient: AvTransportClient? = null
+    private var sessionJob: Job? = null
+    private var requestedHost: String? = null
+
+    /** Which [start] is the current one - see the same field in `HeosSession` for why it exists. */
+    private var generation = 0
 
     private val _state = MutableStateFlow<AvrConnectionState>(AvrConnectionState.Disconnected)
     val state: StateFlow<AvrConnectionState> = _state.asStateFlow()
 
-    val avrClient: AvrClient? get() = client
-    val events: SharedFlow<String>? get() = connection?.events
+    val avrClient: AvrClient? get() = live?.client
+    val events: SharedFlow<String>? get() = live?.connection?.events
 
     /**
      * Talks to the receiver's UPnP `AVTransport` service (port 60006) rather than the telnet port
-     * [connection] owns, so it doesn't need that socket to be connected - just the host. Kept here
+     * [AvrConnection] owns, so it doesn't need that socket to be connected - just the host. Kept here
      * anyway rather than resolved fresh per call, since [AvrSession] is already the one place that
      * tracks which host this receiver is currently at.
      */
     val avTransportClient: AvTransportClient? get() = transportClient
 
-    fun start(host: String) {
+    /** Same contract as `HeosSession.start`: a no-op while already connected or connecting to [host]. */
+    fun start(host: String) = synchronized(lock) {
+        val current = _state.value
+        val underWay = current is AvrConnectionState.Connected || current is AvrConnectionState.Connecting
+        if (underWay && requestedHost == host && sessionJob?.isActive == true) return@synchronized
+        endCurrent()
+        requestedHost = host
         transportClient = AvTransportClient(host)
-        if (_state.value.let { it is AvrConnectionState.Connected && it.host == host }) return
-        sessionJob?.cancel()
-        sessionJob = scope.launch { runSession(host) }
+        val mine = generation
+        _state.value = AvrConnectionState.Connecting
+        sessionJob = scope.launch { runSession(host, mine) }
     }
 
-    fun stop() {
-        sessionJob?.cancel()
-        sessionJob = null
-        connection?.shutdown()
-        client = null
+    fun stop() = synchronized(lock) {
+        endCurrent()
         transportClient = null
         _state.value = AvrConnectionState.Disconnected
     }
 
-    private suspend fun runSession(host: String) {
+    /** Call with [lock] held. */
+    private fun endCurrent() {
+        generation++
+        sessionJob?.cancel()
+        sessionJob = null
+        requestedHost = null
+        live?.connection?.shutdown()
+        live = null
+    }
+
+    /** Runs [block] only if [mine] is still the session anyone wants; false if it was replaced. */
+    private fun ifCurrent(mine: Int, block: () -> Unit): Boolean = synchronized(lock) {
+        (mine == generation).also { if (it) block() }
+    }
+
+    private suspend fun runSession(host: String, mine: Int) {
         var attempt = 0
-        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            _state.value = AvrConnectionState.Connecting
-            try {
-                val newConnection = AvrConnection(host, port)
-                newConnection.connect()
-                connection = newConnection
-                client = AvrClient(newConnection)
+        while (currentCoroutineContext().isActive) {
+            ifCurrent(mine) { _state.value = AvrConnectionState.Connecting }
+            val session = Live(AvrConnection(host, port))
+            val reason = try {
+                session.connection.connect()
+                val published = ifCurrent(mine) {
+                    live = session
+                    _state.value = AvrConnectionState.Connected(host)
+                }
+                if (!published) return
                 attempt = 0
-                _state.value = AvrConnectionState.Connected(host)
 
                 // Suspends until the reader loop ends (socket closed or an IOException), then falls
-                // through to the reconnect-with-backoff below - the same shape as HeosSession's
-                // heartbeat loop, just waiting on the connection's own failure signal instead.
-                val failure = newConnection.disconnects.first()
-                _state.value = AvrConnectionState.Failed(host, failure?.message ?: "disconnected")
-            } catch (t: Throwable) {
-                _state.value = AvrConnectionState.Failed(host, t.message ?: t.toString())
+                // through to the reconnect-with-backoff below.
+                session.connection.disconnects.first()?.message ?: "disconnected"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: e.toString()
             } finally {
                 // shutdown, not close: AvrConnection owns a CoroutineScope that close() leaves
                 // running, so a reconnect loop on a flaky network leaked one per attempt.
-                runCatching { connection?.shutdown() }
-                connection = null
-                client = null
+                runCatching { session.connection.shutdown() }
+                ifCurrent(mine) { live = null }
             }
+            ifCurrent(mine) { _state.value = AvrConnectionState.Failed(host, reason) }
 
             attempt++
             val backoffMs = (BASE_BACKOFF_MS * (1 shl attempt.coerceAtMost(5))).coerceAtMost(MAX_BACKOFF_MS)

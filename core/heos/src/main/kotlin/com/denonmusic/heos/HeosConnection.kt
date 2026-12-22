@@ -64,7 +64,8 @@ class HeosConnection(
     private val _events = MutableSharedFlow<HeosFrame>(extraBufferCapacity = 256)
     val events: SharedFlow<HeosFrame> = _events.asSharedFlow()
 
-    private val _disconnects = MutableSharedFlow<Throwable?>(extraBufferCapacity = 8)
+    // Replayed so that a socket reset before anyone starts listening is still noticed.
+    private val _disconnects = MutableSharedFlow<Throwable?>(replay = 1, extraBufferCapacity = 8)
 
     /** Emits when the reader loop stops, carrying the cause if it stopped because of an error. */
     val disconnects: SharedFlow<Throwable?> = _disconnects.asSharedFlow()

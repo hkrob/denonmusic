@@ -64,6 +64,38 @@ private suspend fun HeosClient.playFirstInQueue(pid: String) {
 }
 
 /**
+ * "Play", from whatever state the player is in.
+ *
+ * `set_play_state play` resumes a paused player, but a stopped one with a queue accepts it and stays
+ * stopped - measured on a queue just built, see [playFirstInQueue]; that a queue which was playing
+ * before the stop behaves the same is assumed, not measured. `play_queue` starts either, so from a
+ * stop this restarts the current track, or the first one when there is no current track. A radio
+ * station has no place in the queue to restart, and keeps the plain command.
+ */
+suspend fun HeosClient.resumePlayback(pid: String) {
+    if (getPlayState(pid) == PlayState.Stop) {
+        val current = getNowPlaying(pid)
+        if (current?.type != TYPE_STATION) {
+            val first = getQueue(pid, 0, 0).firstOrNull()?.qid
+            val qid = current?.qid?.takeIf { it > 0 && current.song.isNotBlank() }
+            if (first != null) {
+                try {
+                    playQueueItem(pid, qid ?: first)
+                } catch (e: HeosCommandException) {
+                    // The "current" track may be left over from a queue since replaced.
+                    if (qid == null || qid == first) throw e
+                    playQueueItem(pid, first)
+                }
+                return
+            }
+        }
+    }
+    setPlayState(pid, PlayState.Play)
+}
+
+private const val TYPE_STATION = "station"
+
+/**
  * Waits for the receiver to finish taking in the `add_to_queue` just sent, before anything else is
  * asked of it, and returns the queue's size once it has.
  *

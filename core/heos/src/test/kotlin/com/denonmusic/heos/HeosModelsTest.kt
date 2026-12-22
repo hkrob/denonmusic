@@ -9,6 +9,7 @@ class HeosModelsTest {
     fun `decodes the five predefined XML entities`() {
         assertEquals("Girls & Boys", xmlUnescape("Girls &amp; Boys"))
         assertEquals("<tag>", xmlUnescape("&lt;tag&gt;"))
+        assertEquals("&lt;", xmlUnescape("&amp;lt;"))
         assertEquals("\"quoted\" it's", xmlUnescape("&quot;quoted&quot; it&apos;s"))
     }
 
