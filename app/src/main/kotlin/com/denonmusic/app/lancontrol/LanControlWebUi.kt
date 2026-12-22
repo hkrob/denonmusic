@@ -278,6 +278,10 @@ internal const val WEB_UI_HTML = """<!doctype html>
   var lastStatus = null;
   // True while the slider is being dragged, so that the poll does not pull it back.
   var volumeHeld = false;
+  // Status requests are numbered. Answers to those up to statusFloor are out of date: a newer one
+  // has been shown, or something was changed after they were asked for.
+  var statusAsked = 0;
+  var statusFloor = 0;
   var activeTab = "now";
 
   var browseStack = [];
@@ -309,7 +313,10 @@ internal const val WEB_UI_HTML = """<!doctype html>
 
   /** For a button's own request: a failure is said, not lost. */
   function act(request, after) {
-    request.then(function () { if (after) after(); }).catch(function (err) {
+    request.then(function () {
+      statusFloor = statusAsked;
+      if (after) after();
+    }).catch(function (err) {
       if (err && err.message === "unauthorized") return;
       showToast("Failed: " + ((err && err.message) || "request failed"), true);
       setTimeout(function () { if (!busy) hideToast(); }, 4000);
@@ -465,7 +472,14 @@ internal const val WEB_UI_HTML = """<!doctype html>
     document.getElementById("avrChannels").textContent = s.outputChannels ? s.outputChannels.length : "-";
   }
 
-  function refreshStatus() { api("/status").then(renderStatus).catch(function () {}); }
+  function refreshStatus() {
+    var mine = ++statusAsked;
+    api("/status").then(function (s) {
+      if (mine <= statusFloor) return;
+      statusFloor = mine;
+      renderStatus(s);
+    }).catch(function () {});
+  }
 
   function startPolling() {
     refreshStatus();
