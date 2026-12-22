@@ -101,7 +101,8 @@ class NowPlayingService : Service() {
             setCallback(
                 object : MediaSessionCompat.Callback() {
                     // From Android 13 the system's media panel draws its buttons from this session's
-                    // actions rather than the notification's own, and headsets always did.
+                    // actions rather than the notification's own. Headset keys don't arrive here:
+                    // Android gives those to the last app that played audio on the phone itself.
                     override fun onPlay() = transport { notifier.setPlayState(PlayState.Play) }
 
                     override fun onPause() = transport { notifier.setPlayState(PlayState.Pause) }

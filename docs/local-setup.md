@@ -16,6 +16,24 @@ About tab's CHANGELOG is the authority for what each version changed.) All six p
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
+- **Branch `claude/full-review`, not released** - Fixes from a review of the whole codebase.
+  - Core: a late HEOS reply no longer reaches the next caller, a lost socket is noticed at once, and
+    a replaced connection attempt can't overwrite the one that replaced it. HEOS and AVR timeouts
+    are answered as 504 by `:server`.
+  - Playing from Stop uses `play_queue` everywhere (`resumePlayback`), not only after a queue build.
+    All of the app's surfaces share `PlaybackTransport`, so Stop on a bridge queue no longer skips
+    to its next track.
+  - The queue is read in full (`getWholeQueue`, 50 rows a page), except while the app is still adding
+    to it. `/browse` on the LAN API returns every page.
+  - `PlayerStateTracker` keeps what it knew when a reply is lost, and for 10 s after a disconnect.
+    Volume is latest-wins.
+  - Removing a queue row renumbers the rows after it, because HEOS queue ids are positions.
+  - MP3s with over 512 KB of artwork and MP4s with `moov` last now show their format.
+  - The system media panel gained Previous, and its buttons go through the media session. Headset
+    keys do not reach the app, since Android sends them to whichever app last played audio locally.
+
+  Unit-tested, and run on the emulator against a scripted fake receiver. **Not run against the real
+  receiver**, which was unreachable: check play from Stop on an older queue and a queue over 50 rows.
 - **0.1.38** - Background updates wait while the app is in use. 0.1.37's silent install replaces the
   running process, so it could close the app on screen, end `NowPlayingService` mid-song or lose a
   crawl. `ApkInstaller.inUse()` is true with a screen up or while a service holds it
