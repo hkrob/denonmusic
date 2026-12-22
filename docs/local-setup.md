@@ -10,13 +10,13 @@ for the current state, and the last section for what happened most recently.
 
 ## Where the work stands
 
-**Shipping.** v0.1.38 (`versionCode` 39) is published to GitHub Releases and the in-app updater
+**Shipping.** v0.1.39 (`versionCode` 40) is published to GitHub Releases and the in-app updater
 offers it. (The version moves often; `app/build.gradle.kts` is the authority, not this line, and the
 About tab's CHANGELOG is the authority for what each version changed.) All six phases in
 [`plan.md`](plan.md) are done and were verified end-to-end against the real AVR-X4500H. Everything
 since then is listed below, newest first, with what was and was not checked on real hardware.
 
-- **Branch `claude/full-review`, not released** - Fixes from a review of the whole codebase.
+- **0.1.39** - Fixes from a review of the whole codebase.
   - Core: a late HEOS reply no longer reaches the next caller, a lost socket is noticed at once, and
     a replaced connection attempt can't overwrite the one that replaced it. HEOS and AVR timeouts
     are answered as 504 by `:server`.
@@ -1652,3 +1652,14 @@ now-playing notification being up: a paused one can stay for days and would bloc
 LAN control is deliberately not a hold either, since it can be on permanently.
 
 Checked by CI only (lint, unit tests, debug build).
+
+## Full review of the codebase, and 0.1.39 (2026-12-22)
+
+The fixes are listed under 0.1.39 in "Where the work stands". Released, by the user's choice, before
+a test against the real receiver, which was off the network; the four checks named there are still
+open. `tools/probe.py` and the Settings, AVR, Playlists and About screens were only skimmed.
+
+A scripted fake receiver on loopback, reached from the emulator by a NAT rule for the receiver's
+address, was enough to run the app without the real one. It found two faults in the web page that no
+unit test covers: a status reply older than a volume change moved the slider back, and unanswered
+status polls used up the browser's connections.
