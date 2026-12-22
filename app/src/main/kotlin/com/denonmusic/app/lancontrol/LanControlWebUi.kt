@@ -278,10 +278,12 @@ internal const val WEB_UI_HTML = """<!doctype html>
   var lastStatus = null;
   // True while the slider is being dragged, so that the poll does not pull it back.
   var volumeHeld = false;
+  var volumeSending = 0;
   // Status requests are numbered. Answers to those up to statusFloor are out of date: a newer one
   // has been shown, or something was changed after they were asked for.
   var statusAsked = 0;
   var statusFloor = 0;
+  var statusPending = 0;
   var activeTab = "now";
 
   var browseStack = [];
@@ -474,7 +476,8 @@ internal const val WEB_UI_HTML = """<!doctype html>
 
   function refreshStatus() {
     var mine = ++statusAsked;
-    api("/status").then(function (s) {
+    statusPending++;
+    api("/status").finally(function () { statusPending--; }).then(function (s) {
       if (mine <= statusFloor) return;
       statusFloor = mine;
       renderStatus(s);
@@ -483,7 +486,9 @@ internal const val WEB_UI_HTML = """<!doctype html>
 
   function startPolling() {
     refreshStatus();
-    statusTimer = setInterval(refreshStatus, 2000);
+    // Not on top of one still unanswered: with a receiver slow to reply they piled up until the
+    // browser had no connection left for anything else.
+    statusTimer = setInterval(function () { if (statusPending === 0) refreshStatus(); }, 2000);
   }
 
   // ---- queue ----
@@ -552,10 +557,17 @@ internal const val WEB_UI_HTML = """<!doctype html>
     act(postQuery("/bitperfect", { policy: e.target.value }), refreshStatus);
   };
   document.getElementById("volumeSlider").addEventListener("change", function (e) {
+    volumeSending++;
     act(postQuery("/volume", { level: e.target.value }).then(
-      function () { volumeHeld = false; },
-      function (err) { volumeHeld = false; throw err; }
+      function () { volumeSending--; releaseVolume(); },
+      function (err) { volumeSending--; releaseVolume(); throw err; }
     ));
+  });
+  function releaseVolume() { if (volumeSending === 0) volumeHeld = false; }
+  // Dragged back to where it started, the slider never says "change". Later than the event, because
+  // "change" comes after it.
+  ["pointerup", "pointercancel", "touchend", "blur"].forEach(function (name) {
+    document.getElementById("volumeSlider").addEventListener(name, function () { setTimeout(releaseVolume, 100); });
   });
   document.getElementById("volumeLabel").textContent = document.getElementById("volumeSlider").value;
   document.getElementById("volumeSlider").addEventListener("input", function (e) {
@@ -614,6 +626,12 @@ internal const val WEB_UI_HTML = """<!doctype html>
       level.sid = res.sid;
       level.cid = res.cid;
       renderBrowseList(res.items, res.sid, res.cid);
+      if (res.truncated) {
+        var note = document.createElement("div");
+        note.className = "muted";
+        note.textContent = "Showing the first " + res.items.length + ". Open this folder in the app to see the rest.";
+        document.getElementById("browseList").appendChild(note);
+      }
     }).catch(function () {
       if (level !== browseStack[browseStack.length - 1]) return;
       document.getElementById("browseList").textContent = "Couldn't load this folder.";

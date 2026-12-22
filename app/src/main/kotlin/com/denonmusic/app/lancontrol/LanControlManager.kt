@@ -38,7 +38,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -344,9 +343,8 @@ class LanControlManager @Inject constructor(
         val sid = request.query["sid"] ?: sourceRepository.resolveCachedSid(client)
             ?: return LanControlResponse(503, """{"error":"no queueable music source found"}""")
         val cid = request.query["cid"]
-        // Every page: one alone is the first 50 or 100 rows, and the web UI has no way to ask for more.
-        val pages = try {
-            client.browseAll(sid, cid).toList()
+        val listing = try {
+            client.browseBounded(sid, cid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -356,8 +354,9 @@ class LanControlManager @Inject constructor(
             append("{")
             append(""""sid":${jsonString(sid)},""")
             append(""""cid":${jsonString(cid)},""")
-            append(""""isPlayableContainer":${pages.any { it.isPlayableContainer }},""")
-            append(""""items":${pages.flatMap { it.items }.joinToString(prefix = "[", postfix = "]") { it.toJson() }}""")
+            append(""""isPlayableContainer":${listing.isPlayableContainer},""")
+            append(""""truncated":${listing.isTruncated},""")
+            append(""""items":${listing.items.joinToString(prefix = "[", postfix = "]") { it.toJson() }}""")
             append("}")
         }
         return LanControlResponse.ok(json)

@@ -1,5 +1,6 @@
 package com.denonmusic.app.bridge
 
+import com.denonmusic.app.player.BridgeTransport
 import com.denonmusic.heos.HeosConnectionState
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.PlayState
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,7 +39,7 @@ import javax.inject.Singleton
 class BridgeQueueController @Inject constructor(
     private val heosSession: HeosSession,
     private val smbBridgeService: SmbBridgeService,
-) {
+) : BridgeTransport {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(BridgeQueueState())
@@ -60,6 +62,9 @@ class BridgeQueueController @Inject constructor(
     /** See [stopRequested]. Without it, Stop on a bridge queue skipped to its next track instead. */
     @Volatile private var stoppedByUser = false
 
+    /** Counts [playCurrent] calls, to tell whether another item was started in the meantime. */
+    private val playsStarted = AtomicInteger()
+
     init {
         scope.launch {
             heosSession.state.collectLatest { connectionState ->
@@ -79,17 +84,17 @@ class BridgeQueueController @Inject constructor(
         if (before.currentIndex == -1 && _state.value.currentIndex == 0) playCurrent()
     }
 
-    /** The user pressed Stop, so the `stop` event about to arrive is not a track that ended. */
-    fun stopRequested() {
-        stoppedByUser = _state.value.currentItem != null
+    override val isActive: Boolean get() = _state.value.currentItem != null
+
+    override fun stopRequested() {
+        stoppedByUser = isActive
     }
 
-    /** "Play" after [stopRequested]: starts the current item over. False if there is none to start. */
-    fun restartIfStopped(): Boolean {
-        if (!stoppedByUser || _state.value.currentItem == null) return false
-        playCurrent()
-        return true
+    override fun stopFailed() {
+        stoppedByUser = false
     }
+
+    override fun restart() = playCurrent()
 
     fun playAt(index: Int) {
         if (index !in _state.value.items.indices) return
@@ -97,9 +102,9 @@ class BridgeQueueController @Inject constructor(
         playCurrent()
     }
 
-    fun next() = stepAndPlay { BridgeQueueLogic.next(it) }
+    override fun next() = stepAndPlay { BridgeQueueLogic.next(it) }
 
-    fun previous() = stepAndPlay { BridgeQueueLogic.previous(it) }
+    override fun previous() = stepAndPlay { BridgeQueueLogic.previous(it) }
 
     fun removeAt(index: Int) {
         _state.update { BridgeQueueLogic.removeAt(it, index) }
@@ -156,7 +161,10 @@ class BridgeQueueController @Inject constructor(
                 val isRealStop = frame.eventName == "player_state_changed" &&
                     frame.attributes["state"] == "stop" &&
                     System.currentTimeMillis() - currentTrackStartedAtMs >= STOP_TRANSITION_GUARD_MS
-                if (isRealStop && !stoppedByUser && isStillStopped()) advance()
+                if (!isRealStop || stoppedByUser) return@collect
+                val ended = playsStarted.get()
+                // Stop or a skip can be pressed while that is being asked, and has then dealt with it.
+                if (isStillStopped() && !stoppedByUser && playsStarted.get() == ended) advance()
             }
         }
     }
@@ -176,6 +184,7 @@ class BridgeQueueController @Inject constructor(
 
     private fun playCurrent() {
         stoppedByUser = false
+        playsStarted.incrementAndGet()
         playJob?.cancel()
         val item = _state.value.currentItem ?: return
         // Cleared up front so a retry that fails the same way is still a change anyone watching sees.

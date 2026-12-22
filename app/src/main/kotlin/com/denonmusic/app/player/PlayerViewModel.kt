@@ -259,18 +259,9 @@ class PlayerViewModel @Inject constructor(
         playbackStarter.playQueueItem(client, pid, qid)
     }
 
-    fun removeFromQueue(qid: Int) {
-        val client = session.heosClient ?: return
-        val pid = tracker.state.value.pid ?: return
-        viewModelScope.launch {
-            // Optimistic removal: player_queue_changed will also fire and refresh from the receiver,
-            // but that round trip is visibly slower than the swipe-to-dismiss animation it follows.
-            // Queue ids are positions, so the rows after it move up by one: left as they were, a
-            // second swipe before the refresh took out the wrong track.
-            tracker.update { it.copy(queue = it.queue.withoutQid(qid)) }
-            runCatching { client.removeFromQueue(pid, listOf(qid)) }
-                .onFailure { tracker.requestQueueRefresh() }
-        }
+    fun removeFromQueue(qid: Int) = command("Couldn't remove that track") { client, pid ->
+        // Shown at once: the round trip is visibly slower than the swipe animation it follows.
+        tracker.editQueue(preview = { it.withoutQid(qid) }) { client.removeFromQueue(pid, listOf(qid)) }
     }
 
     /**
@@ -286,7 +277,7 @@ class PlayerViewModel @Inject constructor(
         val pid = tracker.state.value.pid ?: return
         val destination = beforeQid ?: (tracker.state.value.queue.size + 1)
         viewModelScope.launch {
-            runCatching { client.moveQueueItem(pid, listOf(qid), destination) }
+            runCatching { tracker.editQueue(preview = { it }) { client.moveQueueItem(pid, listOf(qid), destination) } }
                 .onFailure { e -> tracker.update { it.copy(message = e.message ?: "Move failed") } }
         }
     }

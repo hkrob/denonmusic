@@ -24,16 +24,22 @@ since then is listed below, newest first, with what was and was not checked on r
     All of the app's surfaces share `PlaybackTransport`, so Stop on a bridge queue no longer skips
     to its next track.
   - The queue is read in full (`getWholeQueue`, 50 rows a page), except while the app is still adding
-    to it. `/browse` on the LAN API returns every page.
+    to it.
   - `PlayerStateTracker` keeps what it knew when a reply is lost, and for 10 s after a disconnect.
     Volume is latest-wins.
   - Removing a queue row renumbers the rows after it, because HEOS queue ids are positions.
   - MP3s with over 512 KB of artwork and MP4s with `moov` last now show their format.
   - The system media panel gained Previous, and its buttons go through the media session. Headset
     keys do not reach the app, since Android sends them to whichever app last played audio locally.
+  - `/browse` stops at 500 rows or 8 s and then says `truncated`.
 
-  Unit-tested, and run on the emulator against a scripted fake receiver. **Not run against the real
-  receiver**, which was unreachable: check play from Stop on an older queue and a queue over 50 rows.
+  CI-green. Unit tests cover the core modules, `PlaybackTransport` (with a fake bridge), the bounded
+  browse and the queue row helpers. The media panel, a dropped connection, volume keys, queue swipes,
+  Browse queueing and the web page were run on the emulator against a scripted fake receiver.
+  `PlayerStateTracker` and `BridgeQueueController` have no unit tests, and **bridge mode was not run
+  at all**. **Not run against the real receiver**, which was unreachable. Check there, muted:
+  play from Stop on an older queue; a queue over 50 rows; removing two rows in quick succession (that
+  queue ids renumber after a removal is assumed); Add All, then the queue still reading normally.
 - **0.1.38** - Background updates wait while the app is in use. 0.1.37's silent install replaces the
   running process, so it could close the app on screen, end `NowPlayingService` mid-song or lose a
   crawl. `ApkInstaller.inUse()` is true with a screen up or while a service holds it

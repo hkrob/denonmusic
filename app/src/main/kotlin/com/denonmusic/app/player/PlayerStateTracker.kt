@@ -13,6 +13,7 @@ import com.denonmusic.heos.HeosConnectionState
 import com.denonmusic.heos.HeosFrame
 import com.denonmusic.heos.HeosSession
 import com.denonmusic.heos.PlayState
+import com.denonmusic.heos.QueueItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +87,10 @@ class PlayerStateTracker @Inject constructor(
     private val volumeRequests = Channel<Int>(Channel.CONFLATED)
     private var volumeSetAt = 0L
 
+    /** See [editQueue]. Main thread only, like everything that touches them. */
+    private var queueEditsRunning = 0
+    private var queueEdits = 0
+
     /** Runs [action] for the current player, at most once at a time - see the fields above. */
     private inner class Refresher(delayMillis: Long = 0, action: suspend (pid: String) -> Unit) {
         private val requests = Channel<Unit>(Channel.CONFLATED)
@@ -120,7 +125,13 @@ class PlayerStateTracker @Inject constructor(
         }
         scope.launch {
             // While a build runs only the first page is read - see refreshQueue - so read the rest after.
-            playbackStarter.isChangingQueue.collect { changing -> if (!changing) queueRefresh.request() }
+            // Not at once: a single add is accepted long before the receiver has taken it in, and
+            // reading the queue meanwhile is what makes it slow to answer.
+            playbackStarter.isChangingQueue.collectLatest { changing ->
+                if (changing) return@collectLatest
+                delay(QUEUE_INGEST_MS)
+                queueRefresh.request()
+            }
         }
     }
 
@@ -398,7 +409,23 @@ class PlayerStateTracker @Inject constructor(
         runCatching { transport.seek(clamped) }
     }
 
-    fun requestQueueRefresh() = queueRefresh.request()
+    /**
+     * Runs [action], which changes the queue on the receiver, showing [preview] of its result until
+     * the queue is next read. Queue ids are positions, so a read that overlapped the change must not
+     * be shown: it would put the old ids back, and the next row removed would be the wrong one.
+     */
+    suspend fun editQueue(preview: (List<QueueItem>) -> List<QueueItem>, action: suspend () -> Unit) {
+        queueEditsRunning++
+        queueEdits++
+        _state.update { it.copy(queue = preview(it.queue)) }
+        try {
+            action()
+        } finally {
+            queueEditsRunning--
+            queueEdits++
+            queueRefresh.request()
+        }
+    }
 
     /**
      * The whole queue, except while this app is still adding to it: a long read among those adds is
@@ -407,10 +434,13 @@ class PlayerStateTracker @Inject constructor(
      */
     private suspend fun refreshQueue(pid: String) {
         val client = session.heosClient ?: return
+        if (queueEditsRunning > 0) return // editQueue asks again when it is done
+        val editsBefore = queueEdits
         val items = runCatching {
             if (playbackStarter.isChangingQueue.value) client.getQueue(pid) else client.getWholeQueue(pid)
         }
         currentCoroutineContext().ensureActive()
+        if (queueEdits != editsBefore) return queueRefresh.request()
         items.onSuccess { rows -> _state.update { if (it.pid == pid) it.copy(queue = rows) else it } }
     }
 
@@ -463,5 +493,8 @@ class PlayerStateTracker @Inject constructor(
 
         /** Gathers a run of `player_queue_changed` into one read. */
         const val QUEUE_REFRESH_DELAY_MS = 400L
+
+        /** The longest single add measured took 1.3 s to be taken in - see QueueWriter. */
+        const val QUEUE_INGEST_MS = 1_500L
     }
 }

@@ -157,12 +157,14 @@ class NowPlayingService : Service() {
     }
 
     private fun stopPlayback() = transport {
-        notifier.setPlayState(PlayState.Stop)
+        // Through the state, so the shade knows the notification is gone and shows it again when
+        // something next plays. If the stop failed the music is still going, and so is this.
+        if (!notifier.setPlayState(PlayState.Stop)) return@transport
+        tracker.update { it.copy(playState = PlayState.Stop) }
         stopSelf()
     }
 
     override fun onDestroy() {
-        shade.serviceEnded()
         ApkInstaller.hold(TAG, false)
         tracker.detach(fromUi = false)
         mediaSession?.release()

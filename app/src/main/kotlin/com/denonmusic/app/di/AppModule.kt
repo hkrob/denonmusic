@@ -9,6 +9,7 @@ import androidx.room.Room
 import com.denonmusic.app.bridge.BridgeQueueController
 import com.denonmusic.app.heos.BridgeQueueClearer
 import com.denonmusic.app.heos.HeosPlaybackStarter
+import com.denonmusic.app.player.BridgeTransport
 import com.denonmusic.avr.AvrSession
 import com.denonmusic.data.AppDatabase
 import com.denonmusic.data.browse.BrowseCacheDao
@@ -75,6 +76,9 @@ object AppModule {
     @Singleton
     fun provideBridgeQueueClearer(controller: BridgeQueueController): BridgeQueueClearer =
         BridgeQueueClearer { controller.clear() }
+
+    @Provides
+    fun provideBridgeTransport(controller: BridgeQueueController): BridgeTransport = controller
 
     /**
      * The two session classes live in the pure-JVM protocol modules, which carry no injection

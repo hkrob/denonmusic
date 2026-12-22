@@ -91,22 +91,25 @@ class NowPlayingNotifier @Inject constructor(
 
     // -- transport, see PlaybackTransport ---------------------------------------------------
 
-    suspend fun setPlayState(state: PlayState) = command { client, pid -> transport.setPlayState(client, pid, state) }
+    /** False if the receiver didn't take it. */
+    suspend fun setPlayState(state: PlayState): Boolean = command { client, pid -> transport.setPlayState(client, pid, state) }
 
     suspend fun playNext() = command(transport::next)
 
     suspend fun playPrevious() = command(transport::previous)
 
     /** Best-effort: a button in the shade has nowhere to show an error, and the state says enough. */
-    private suspend fun command(action: suspend (HeosClient, String) -> Unit) {
-        val client = session.heosClient ?: return
-        val pid = _snapshot.value.pid ?: return
-        try {
+    private suspend fun command(action: suspend (HeosClient, String) -> Unit): Boolean {
+        val client = session.heosClient ?: return false
+        val pid = _snapshot.value.pid ?: return false
+        return try {
             action(client, pid)
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("NowPlayingNotifier", "Transport command failed", e)
+            false
         }
     }
 }

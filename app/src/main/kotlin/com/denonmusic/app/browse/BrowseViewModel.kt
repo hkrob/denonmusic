@@ -278,14 +278,16 @@ class BrowseViewModel @Inject constructor(
                 _uiState.update { it.copy(message = "No HEOS player found") }
                 return@launch
             }
+            // A row that is a source of its own (a DLNA server, say) rather than something in this one.
+            val nestedSource = item.sid?.takeIf { item.cid == null && item.mid == null }
             // playbackStarter, not client, because the user explicitly chose the primary HEOS-indexed
             // path - see HeosPlaybackStarter for why that has to relinquish bridge-mode ownership.
             runCatching {
                 playbackStarter.addToQueue(
                     client = client,
                     pid = playerId,
-                    sid = item.sid ?: sid,
-                    cid = item.cid ?: if (item.sid == null) cid.orEmpty() else "",
+                    sid = nestedSource ?: sid,
+                    cid = item.cid ?: if (nestedSource == null) cid.orEmpty() else "",
                     mid = item.mid,
                     criteria = action.criteria,
                 )
