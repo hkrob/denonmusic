@@ -51,6 +51,16 @@ class SearchIndexDaoTest {
     }
 
     @Test
+    fun `a percent sign or underscore is searched for, not a wildcard`() = runBlocking {
+        dao.insertAll(listOf(track("100% Pure", "Björk", null), track("Track_01", null, "A\\B"), track("Other", "ADELE", null)))
+
+        assertEquals(listOf("100% Pure"), dao.searchText("%").map { it.name })
+        assertEquals(listOf("Track_01"), dao.searchText("k_0").map { it.name })
+        assertEquals(listOf("Track_01"), dao.searchText("a\\b").map { it.name })
+        assertEquals(listOf("Other"), dao.searchText("adele").map { it.name })
+    }
+
+    @Test
     fun `matches on title alone, case-insensitively`() = runBlocking {
         dao.insertAll(listOf(track("Rolling in the Deep", artist = "Adele", album = "21")))
 

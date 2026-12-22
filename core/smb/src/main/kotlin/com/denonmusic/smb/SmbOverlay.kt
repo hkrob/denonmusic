@@ -4,6 +4,7 @@ import jcifs.CIFSContext
 import jcifs.context.SingletonContext
 import jcifs.smb.NtlmPasswordAuthenticator
 import jcifs.smb.SmbFile
+import java.io.EOFException
 import java.io.InputStream
 
 data class SmbCredentials(val host: String, val share: String, val username: String, val password: String)
@@ -140,7 +141,16 @@ class SmbOverlay(private val credentials: SmbCredentials) {
             contentType = contentTypeForPath(path),
             openAt = { offset ->
                 val stream = openStream(path)
-                skipFully(stream, offset)
+                val positioned = try {
+                    skipFully(stream, offset)
+                } catch (t: Throwable) {
+                    stream.close()
+                    throw t
+                }
+                if (!positioned) {
+                    stream.close()
+                    throw EOFException("$path is shorter than $offset bytes")
+                }
                 stream
             },
         )
@@ -190,8 +200,8 @@ internal fun naturalCompare(a: String, b: String): Int {
     return (a.length - i) - (b.length - j)
 }
 
-/** No dependency was pulled in just for this: a fixed byte ceiling on an [InputStream]. */
-private class BoundedInputStream(private val delegate: InputStream, private val limit: Int) : InputStream() {
+/** No dependency was pulled in just for this: a fixed ceiling on the bytes read from an [InputStream]. */
+internal class BoundedInputStream(private val delegate: InputStream, private val limit: Int) : InputStream() {
     private var readCount = 0
 
     override fun read(): Int {
@@ -209,19 +219,11 @@ private class BoundedInputStream(private val delegate: InputStream, private val 
         return n
     }
 
-    override fun close() = delegate.close()
-}
+    /**
+     * Not counted: a skip moves the file position and transfers nothing. Counting it (which the
+     * inherited skip does, by reading) put anything behind a large embedded picture out of reach.
+     */
+    override fun skip(n: Long): Long = delegate.skip(n)
 
-/** `InputStream.skipNBytes` needs API 31; this project's minSdk is 26. */
-private fun skipFully(input: InputStream, count: Long) {
-    var remaining = count
-    while (remaining > 0) {
-        val skipped = input.skip(remaining)
-        if (skipped <= 0) {
-            if (input.read() == -1) throw java.io.EOFException()
-            remaining--
-        } else {
-            remaining -= skipped
-        }
-    }
+    override fun close() = delegate.close()
 }

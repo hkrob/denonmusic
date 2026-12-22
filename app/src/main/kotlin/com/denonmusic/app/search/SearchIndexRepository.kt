@@ -201,7 +201,7 @@ class SearchIndexRepository @Inject constructor(
     suspend fun search(query: String): List<SearchResult> {
         val needle = query.trim()
         if (needle.isBlank()) return emptyList()
-        return dao.search(needle.lowercase()).map { it.toResult() }
+        return dao.searchText(needle.lowercase()).map { it.toResult() }
     }
 
     private fun LibraryEntry.toEntity(indexedAt: Long) = SearchIndexEntity(

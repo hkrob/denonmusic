@@ -10,18 +10,22 @@ import androidx.room.Transaction
 interface SearchIndexDao {
 
     /**
-     * [needle] is matched pre-lowercased against [SearchIndexEntity.nameLower] (plain `LIKE`, no
-     * collation needed since both sides are already the same case) and against artist/album with
-     * `COLLATE NOCASE` instead, since those two are stored as the receiver sent them.
+     * [needle] is matched pre-lowercased against [SearchIndexEntity.nameLower], and against
+     * artist/album as the receiver sent them; `LIKE` ignores ASCII case by itself.
+     *
+     * [needle] is a pattern: pass anything a person typed through [likeLiteral] first.
      */
     @Query(
         "SELECT * FROM search_index WHERE " +
-            "nameLower LIKE '%' || :needle || '%' " +
-            "OR (artist IS NOT NULL AND artist LIKE '%' || :needle || '%' COLLATE NOCASE) " +
-            "OR (album IS NOT NULL AND album LIKE '%' || :needle || '%' COLLATE NOCASE) " +
+            "nameLower LIKE '%' || :needle || '%' ESCAPE '\\' " +
+            "OR (artist IS NOT NULL AND artist LIKE '%' || :needle || '%' ESCAPE '\\') " +
+            "OR (album IS NOT NULL AND album LIKE '%' || :needle || '%' ESCAPE '\\') " +
             "ORDER BY name COLLATE NOCASE LIMIT :limit",
     )
     suspend fun search(needle: String, limit: Int = 200): List<SearchIndexEntity>
+
+    /** Finds [text] as written: `%` and `_` are characters in a title ("100%"), not wildcards. */
+    suspend fun searchText(text: String, limit: Int = 200): List<SearchIndexEntity> = search(likeLiteral(text), limit)
 
     /**
      * Exact (case-insensitive) match for resolving one already-known track - used to map a Plex
@@ -60,3 +64,6 @@ interface SearchIndexDao {
         insertAll(rows)
     }
 }
+
+/** Escapes `LIKE`'s wildcards, for a query with `ESCAPE '\'`. */
+internal fun likeLiteral(text: String): String = text.replace(Regex("""[\\%_]""")) { "\\" + it.value }
