@@ -69,7 +69,7 @@ object Mp3HeaderParser {
             (rest[4].toInt() and 0x7F shl 14) or
             (rest[5].toInt() and 0x7F shl 7) or
             (rest[6].toInt() and 0x7F)
-        return readFully(input, ByteArray(size)) == size
+        return skipFully(input, size.toLong())
     }
 
     private data class VbrTag(val isVbr: Boolean, val frames: Int?, val bytes: Int?) {

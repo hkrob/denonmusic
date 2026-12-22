@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -15,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -23,6 +24,17 @@ import java.io.Writer
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * The receiver did not answer a command in time.
+ *
+ * An [IOException], not the `TimeoutCancellationException` `withTimeout` throws: that one is a
+ * `CancellationException`, so callers that rightly rethrow cancellation took a slow receiver for
+ * their own job being cancelled, and stopped without a retry or a word to the user.
+ *
+ * It says nothing about whether the command was carried out, so don't blindly resend an add.
+ */
+class HeosTimeoutException(command: String) : IOException("the receiver did not answer $command in time")
 
 /**
  * A single socket to the HEOS CLI port.
@@ -52,7 +64,8 @@ class HeosConnection(
     private val _events = MutableSharedFlow<HeosFrame>(extraBufferCapacity = 256)
     val events: SharedFlow<HeosFrame> = _events.asSharedFlow()
 
-    private val _disconnects = MutableSharedFlow<Throwable?>(extraBufferCapacity = 8)
+    // Replayed so that a socket reset before anyone starts listening is still noticed.
+    private val _disconnects = MutableSharedFlow<Throwable?>(replay = 1, extraBufferCapacity = 8)
 
     /** Emits when the reader loop stops, carrying the cause if it stopped because of an error. */
     val disconnects: SharedFlow<Throwable?> = _disconnects.asSharedFlow()
@@ -97,8 +110,13 @@ class HeosConnection(
         } catch (io: IOException) {
             failure = io
         } finally {
-            failAllPending(failure ?: IOException("HEOS connection closed"))
-            _disconnects.emit(failure)
+            // The far end closing does not close our side, and [isConnected] would go on saying yes
+            // while every command waited out its whole timeout.
+            runCatching { activeSocket.close() }
+            withContext(NonCancellable) {
+                failAllPending(failure ?: IOException("HEOS connection closed"))
+                _disconnects.emit(failure)
+            }
         }
     }
 
@@ -107,14 +125,20 @@ class HeosConnection(
         // place for the actual result, which arrives later under the same sequence.
         if (frame.isCommandUnderProcess) return
         val waiter = pendingLock.withLock {
-            val bySequence = frame.sequence?.let { pending.remove(it) }
-            // Not every firmware echoes every argument back. Fall back to the oldest caller still
-            // waiting on this exact command, which is correct because commands are written under a
-            // lock and the receiver answers them in order.
-            bySequence ?: pending.entries
-                .firstOrNull { it.value.command == frame.command }
-                ?.also { pending.remove(it.key) }
-                ?.value
+            val answered = frame.sequence
+            if (answered != null) {
+                // Unknown here means its caller has given up. The next caller of the same command
+                // must not get it instead: that is one folder's listing shown for another.
+                pending.remove(answered)
+            } else {
+                // Not every firmware echoes every argument back. Fall back to the oldest caller
+                // still waiting on this exact command, which is correct because commands are
+                // written under a lock and the receiver answers them in order.
+                pending.entries
+                    .firstOrNull { it.value.command == frame.command }
+                    ?.also { pending.remove(it.key) }
+                    ?.value
+            }
         }
         waiter?.deferred?.complete(frame)
     }
@@ -155,11 +179,11 @@ class HeosConnection(
                     activeWriter.flush()
                 }
             }
-            val frame = withTimeout(commandTimeoutMillis) { deferred.await() }
+            val frame = withTimeoutOrNull(commandTimeoutMillis) { deferred.await() } ?: throw HeosTimeoutException(qualified)
             frame.asError()?.let { throw HeosCommandException(it) }
             return frame
         } catch (t: Throwable) {
-            pendingLock.withLock { pending.remove(id) }
+            withContext(NonCancellable) { pendingLock.withLock { pending.remove(id) } }
             throw t
         }
     }

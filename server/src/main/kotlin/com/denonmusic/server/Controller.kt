@@ -1,13 +1,13 @@
 package com.denonmusic.server
 
 import com.denonmusic.heos.AddCriteria
-import com.denonmusic.heos.HeosClient
 import com.denonmusic.heos.HeosCommandException
 import com.denonmusic.heos.PlayState
 import com.denonmusic.heos.QueueCollection
 import com.denonmusic.heos.QueueTarget
 import com.denonmusic.heos.QueueTargetResolver
 import com.denonmusic.heos.addAllToQueue
+import com.denonmusic.heos.resumePlayback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -116,7 +116,7 @@ class Controller(
 
     suspend fun setPlayState(state: PlayState): JsonObject {
         val (client, pid) = receiver.player()
-        client.setPlayState(pid, state)
+        if (state == PlayState.Play) client.resumePlayback(pid) else client.setPlayState(pid, state)
         return ok()
     }
 
@@ -165,28 +165,17 @@ class Controller(
 
     // -- queue -------------------------------------------------------------
 
-    /**
-     * The whole queue, not its first page. `get_queue` hands back at most a page per call, and the
-     * first album played through this server on the real receiver - three folders, well over fifty
-     * tracks - came back as exactly fifty.
-     */
     suspend fun queue() = buildJsonArray {
         val (client, pid) = receiver.player()
-        var start = 0
-        while (start < MAX_QUEUE_ITEMS) {
-            val page = client.getQueue(pid, start)
-            page.forEach { item ->
-                add(
-                    buildJsonObject {
-                        put("qid", item.qid)
-                        put("song", item.song)
-                        put("artist", item.artist)
-                        put("album", item.album)
-                    },
-                )
-            }
-            if (page.size < HeosClient.DEFAULT_PAGE_SIZE) break
-            start += page.size
+        client.getWholeQueue(pid, MAX_QUEUE_ITEMS).forEach { item ->
+            add(
+                buildJsonObject {
+                    put("qid", item.qid)
+                    put("song", item.song)
+                    put("artist", item.artist)
+                    put("album", item.album)
+                },
+            )
         }
     }
 
@@ -419,7 +408,6 @@ class Controller(
     companion object {
         const val MAX_SEARCH_LIMIT = 50
 
-        /** Stops a receiver that never sends a short page from being asked for one forever. */
         const val MAX_QUEUE_ITEMS = 5_000
 
         /** How many folders of an album or artist one spoken request queues - see [playFromSearch]. */

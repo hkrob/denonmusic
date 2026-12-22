@@ -52,6 +52,13 @@ class HeosClient(private val connection: HeosConnection) {
     suspend fun setVolume(pid: String, level: Int) =
         connection.command("player", "set_volume", listOf("pid" to pid, "level" to level.coerceIn(0, 100).toString()))
 
+    suspend fun getMute(pid: String): Boolean? =
+        when (connection.command("player", "get_mute", listOf("pid" to pid)).attributes["state"]) {
+            "on" -> true
+            "off" -> false
+            else -> null
+        }
+
     suspend fun setMute(pid: String, mute: Boolean) =
         connection.command("player", "set_mute", listOf("pid" to pid, "state" to if (mute) "on" else "off"))
 
@@ -76,6 +83,21 @@ class HeosClient(private val connection: HeosConnection) {
     suspend fun getQueue(pid: String, start: Int = 0, end: Int = start + DEFAULT_PAGE_SIZE - 1): List<QueueItem> =
         connection.command("player", "get_queue", listOf("pid" to pid, "range" to "$start,$end"))
             .payload?.toQueueItems().orEmpty()
+
+    /**
+     * The whole queue, up to [limit] items. `get_queue` hands back at most a page per call: the first
+     * album played on the real receiver, well over fifty tracks, came back as exactly fifty. The
+     * limit also stops a receiver that never sends a short page from being asked for one forever.
+     */
+    suspend fun getWholeQueue(pid: String, limit: Int = MAX_QUEUE_ITEMS): List<QueueItem> {
+        val items = mutableListOf<QueueItem>()
+        while (items.size < limit) {
+            val page = getQueue(pid, items.size, minOf(items.size + DEFAULT_PAGE_SIZE, limit) - 1)
+            items += page
+            if (page.size < DEFAULT_PAGE_SIZE) break
+        }
+        return items
+    }
 
     /**
      * How many items the receiver says are in the queue, or null if it did not say. One row is
@@ -223,6 +245,9 @@ class HeosClient(private val connection: HeosConnection) {
         /** The spec caps a browse response at 50 or 100 rows depending on source type. */
         const val DEFAULT_PAGE_SIZE: Int = 50
         private const val MAX_PAGES: Int = 400
+
+        /** Most queue rows [getWholeQueue] reads unless told otherwise. */
+        const val MAX_QUEUE_ITEMS: Int = 1_000
 
         /**
          * Total tries for one [addToQueue], counting the first.

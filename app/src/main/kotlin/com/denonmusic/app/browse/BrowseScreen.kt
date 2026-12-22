@@ -1,5 +1,6 @@
 package com.denonmusic.app.browse
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -115,6 +116,9 @@ fun BrowseScreen(viewModel: BrowseViewModel = hiltViewModel()) {
                 AvrHostEntry(onSubmit = viewModel::setAvrHost)
                 return@Column
             }
+
+            // Back goes up a folder before it leaves the app.
+            BackHandler(enabled = state.breadcrumb.size > 1, onBack = viewModel::goUp)
 
             ConnectionBanner(state.connection)
             Breadcrumb(state.breadcrumb.map { it.displayName }, onClick = viewModel::goToBreadcrumb)

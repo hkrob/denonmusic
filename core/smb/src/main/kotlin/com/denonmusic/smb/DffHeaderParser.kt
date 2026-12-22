@@ -71,24 +71,23 @@ object DffHeaderParser {
         return String(bytes, Charsets.US_ASCII)
     }
 
-    private fun readBigEndianSize(input: InputStream): Int? {
+    private fun readBigEndianSize(input: InputStream): Long? {
         val bytes = ByteArray(8)
         if (readFully(input, bytes) != 8) return null
-        // Chunk sizes are 64-bit, but nothing this app reads is anywhere near 2GB; the low 32 bits
-        // are all that's needed and avoids every call site juggling Long for a size that fits in Int.
-        return beInt(bytes, 4)
+        // Negative only in a corrupt file; nothing after such a chunk can be found.
+        return ((beInt(bytes, 0).toLong() shl 32) or (beInt(bytes, 4).toLong() and 0xFFFFFFFFL)).takeIf { it >= 0 }
     }
 
     private fun skipBigEndianSize(input: InputStream) {
         readFully(input, ByteArray(8))
     }
 
-    private fun skipPadded(input: InputStream, size: Int) {
+    private fun skipPadded(input: InputStream, size: Long) {
         if (size <= 0) return
-        readFully(input, ByteArray(paddedSize(size)))
+        skipFully(input, paddedSize(size))
     }
 
-    private fun paddedSize(size: Int) = size + (size % 2)
+    private fun paddedSize(size: Long) = size + (size % 2)
 }
 
 /** Big-endian 32-bit read at [offset] within [bytes]. */

@@ -193,6 +193,64 @@ class QueueWriterTest {
         assertEquals(listOf("add cid=a aid=2", "add cid=b aid=3"), sent().filterNot { it == "player/get_queue" })
     }
 
+    private fun player(state: String, nowPlaying: String) {
+        server.onSuccess("player/get_play_state", message = "pid=1&state=$state")
+        server.onSuccess("player/get_now_playing_media", payload = nowPlaying)
+    }
+
+    private fun resumed(): List<String> = runBlocking {
+        connection.connect()
+        client.resumePlayback("1")
+        sent().filterNot { it.startsWith("player/get_") }
+    }
+
+    @Test
+    fun `play from pause resumes`() {
+        player("pause", """{"type":"song","song":"A","qid":3}""")
+        assertEquals(listOf("state play"), resumed())
+    }
+
+    @Test
+    fun `play from stop restarts the current track`() {
+        player("stop", """{"type":"song","song":"A","qid":3}""")
+        assertEquals(listOf("play_queue qid=3"), resumed())
+    }
+
+    @Test
+    fun `play from stop with no current track starts the queue`() {
+        player("stop", """{"type":"song","song":"","qid":0}""")
+        assertEquals(listOf("play_queue qid=1"), resumed())
+    }
+
+    @Test
+    fun `play from stop on a radio station leaves the queue alone`() {
+        player("stop", """{"type":"station","song":"FM","qid":1}""")
+        assertEquals(listOf("state play"), resumed())
+    }
+
+    @Test
+    fun `play from stop with an empty queue sends the plain command`() {
+        queueCounts(0)
+        player("stop", """{"type":"song","song":"","qid":0}""")
+        assertEquals(listOf("state play"), resumed())
+    }
+
+    @Test
+    fun `the whole queue is read a page at a time`() = runBlocking {
+        server.on("player/get_queue") { line ->
+            val (from, to) = HeosProtocol.parseMessage(line.substringAfter('?'))["range"]!!.split(',').map(String::toInt)
+            val rows = (from..minOf(to, 119)).joinToString(",") { """{"song":"t","qid":"${it + 1}","mid":"m"}""" }
+            listOf(
+                """{"heos":{"command":"player/get_queue","result":"success","message":""" +
+                    """"${HeosProtocol.SEQUENCE}=${FakeHeosServer.sequenceArgOf(line)}"},"payload":[$rows]}""",
+            )
+        }
+        connection.connect()
+
+        assertEquals((1..120).toList(), client.getWholeQueue("1").map { it.qid })
+        assertEquals(70, client.getWholeQueue("1", limit = 70).size)
+    }
+
     private companion object {
         const val FIRST_ITEM = """[{"qid":1,"mid":"m1","song":"one","album":"a","artist":"b"}]"""
     }

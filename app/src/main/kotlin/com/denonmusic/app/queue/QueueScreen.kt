@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,7 +124,8 @@ fun QueueScreen(playerViewModel: PlayerViewModel) {
                         )
                     }
                 }
-                itemsIndexed(state.bridgeQueue.items) { index, item ->
+                val keys = rowKeys(state.bridgeQueue.items) { it.path }
+                itemsIndexed(state.bridgeQueue.items, key = { index, _ -> keys[index] }) { index, item ->
                     BridgeQueueRow(
                         item = item,
                         isCurrent = index == state.bridgeQueue.currentIndex,
@@ -141,7 +143,8 @@ fun QueueScreen(playerViewModel: PlayerViewModel) {
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().background(Winamp.Background).padding(padding)) {
-                itemsIndexed(state.queue) { index, item ->
+                val keys = rowKeys(state.queue) { it.mid }
+                itemsIndexed(state.queue, key = { index, _ -> keys[index] }) { index, item ->
                     QueueRow(
                         item = item,
                         isCurrent = item.qid == state.nowPlaying?.qid,
@@ -184,7 +187,46 @@ fun QueueScreen(playerViewModel: PlayerViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/**
+ * A key per row that stays with its track as others are removed. Queue ids can't be it, being
+ * positions, and a track can be queued twice, so: the track's own id and which copy this is.
+ */
+internal fun <T> rowKeys(items: List<T>, id: (T) -> String): List<String> {
+    val seen = HashMap<String, Int>()
+    return items.map { item -> id(item).let { "$it#${seen.merge(it, 1, Int::plus)}" } }
+}
+
+/** Swipe either way to remove. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemovableRow(onRemove: () -> Unit, content: @Composable () -> Unit) {
+    // The dismiss state holds on to the first callback it is given, whose queue id is out of date as
+    // soon as a row above this one is removed.
+    val currentOnRemove by rememberUpdatedState(onRemove)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            val swiped = value != SwipeToDismissBoxValue.Settled
+            if (swiped) currentOnRemove()
+            swiped
+        },
+    )
+    // Saved with the row's key, so a removed track queued again would come back already swiped away.
+    LaunchedEffect(Unit) { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
+
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Winamp.Amber).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = Winamp.Background)
+            }
+        },
+    ) { content() }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueRow(
     item: QueueItem,
@@ -197,28 +239,7 @@ private fun QueueRow(
     canMoveDown: Boolean,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
-                onRemove()
-                true
-            } else {
-                false
-            }
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        backgroundContent = {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Winamp.Amber).padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = Winamp.Background)
-            }
-        },
-    ) {
+    RemovableRow(onRemove = onRemove) {
         Box {
             Row(
                 modifier = Modifier
@@ -275,28 +296,7 @@ private fun QueueRow(
  * queue, so reordering isn't wired up; play-now and remove cover what this fallback needs. */
 @Composable
 private fun BridgeQueueRow(item: BridgeQueueItem, isCurrent: Boolean, onTap: () -> Unit, onRemove: () -> Unit) {
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
-                onRemove()
-                true
-            } else {
-                false
-            }
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        backgroundContent = {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Winamp.Amber).padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = Winamp.Background)
-            }
-        },
-    ) {
+    RemovableRow(onRemove = onRemove) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

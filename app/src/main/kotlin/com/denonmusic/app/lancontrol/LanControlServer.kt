@@ -8,6 +8,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.Locale
 import kotlin.concurrent.thread
 
 data class LanControlRequest(
@@ -214,8 +215,10 @@ class LanControlServer(
         400 -> "Bad Request"
         401 -> "Unauthorized"
         404 -> "Not Found"
+        405 -> "Method Not Allowed"
         409 -> "Conflict"
         500 -> "Internal Server Error"
+        503 -> "Service Unavailable"
         else -> "Unknown"
     }
 
@@ -249,7 +252,7 @@ fun jsonString(value: String?): String {
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")
-                else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
+                else -> if (c.code < 0x20) append("\\u%04x".format(Locale.US, c.code)) else append(c)
             }
         }
     }

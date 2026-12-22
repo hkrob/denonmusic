@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 /**
  * Seeks within whatever HEOS is currently playing, over the standard UPnP `AVTransport` service this
@@ -82,7 +83,7 @@ class AvTransportClient(
             val hours = totalSeconds / 3600
             val minutes = (totalSeconds % 3600) / 60
             val seconds = totalSeconds % 60
-            return "%d:%02d:%02d".format(hours, minutes, seconds)
+            return "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
         }
     }
 }

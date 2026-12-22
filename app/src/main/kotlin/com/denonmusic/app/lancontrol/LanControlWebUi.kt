@@ -276,6 +276,14 @@ internal const val WEB_UI_HTML = """<!doctype html>
   var statusTimer = null;
   var queueTimer = null;
   var lastStatus = null;
+  // True while the slider is being dragged, so that the poll does not pull it back.
+  var volumeHeld = false;
+  var volumeSending = 0;
+  // Status requests are numbered. Answers to those up to statusFloor are out of date: a newer one
+  // has been shown, or something was changed after they were asked for.
+  var statusAsked = 0;
+  var statusFloor = 0;
+  var statusPending = 0;
   var activeTab = "now";
 
   var browseStack = [];
@@ -296,11 +304,26 @@ internal const val WEB_UI_HTML = """<!doctype html>
         showGate("Wrong password.");
         throw new Error("unauthorized");
       }
-      return res.json();
+      return res.json().then(function (body) {
+        if (!res.ok) throw new Error((body && body.error) || ("HTTP " + res.status));
+        return body;
+      });
     });
   }
 
   function post(path) { return api(path, { method: "POST" }); }
+
+  /** For a button's own request: a failure is said, not lost. */
+  function act(request, after) {
+    request.then(function () {
+      statusFloor = statusAsked;
+      if (after) after();
+    }).catch(function (err) {
+      if (err && err.message === "unauthorized") return;
+      showToast("Failed: " + ((err && err.message) || "request failed"), true);
+      setTimeout(function () { if (!busy) hideToast(); }, 4000);
+    });
+  }
 
   function withQuery(path, params) {
     var qs = Object.keys(params).map(function (k) {
@@ -430,8 +453,11 @@ internal const val WEB_UI_HTML = """<!doctype html>
     if (s.imageUrl) { art.src = s.imageUrl; art.hidden = false; } else { art.hidden = true; }
     document.getElementById("playPauseBtn").innerHTML = s.playState === "play" ? "&#10074;&#10074;" : "&#9654;";
     var volume = typeof s.volume === "number" ? s.volume : 0;
-    document.getElementById("volumeSlider").value = volume;
-    document.getElementById("volumeLabel").textContent = volume;
+    if (!volumeHeld) {
+      document.getElementById("volumeSlider").value = volume;
+      document.getElementById("volumeLabel").textContent = volume;
+    }
+    document.getElementById("muteBtn").classList.toggle("primary", s.muted === true);
     var rs = [];
     if (s.repeat && s.repeat !== "off") rs.push("repeat: " + s.repeat);
     if (s.shuffle) rs.push("shuffle on");
@@ -448,11 +474,21 @@ internal const val WEB_UI_HTML = """<!doctype html>
     document.getElementById("avrChannels").textContent = s.outputChannels ? s.outputChannels.length : "-";
   }
 
-  function refreshStatus() { api("/status").then(renderStatus).catch(function () {}); }
+  function refreshStatus() {
+    var mine = ++statusAsked;
+    statusPending++;
+    api("/status").finally(function () { statusPending--; }).then(function (s) {
+      if (mine <= statusFloor) return;
+      statusFloor = mine;
+      renderStatus(s);
+    }).catch(function () {});
+  }
 
   function startPolling() {
     refreshStatus();
-    statusTimer = setInterval(refreshStatus, 2000);
+    // Not on top of one still unanswered: with a receiver slow to reply they piled up until the
+    // browser had no connection left for anything else.
+    statusTimer = setInterval(function () { if (statusPending === 0) refreshStatus(); }, 2000);
   }
 
   // ---- queue ----
@@ -465,7 +501,7 @@ internal const val WEB_UI_HTML = """<!doctype html>
       row.className = "list-item";
       var meta = document.createElement("div");
       meta.className = "meta";
-      meta.onclick = function () { postQuery("/queue/play", { qid: item.qid }).then(refreshStatus); };
+      meta.onclick = function () { act(postQuery("/queue/play", { qid: item.qid }), refreshStatus); };
       var t = document.createElement("div");
       t.className = "t";
       t.textContent = item.song || "-";
@@ -479,7 +515,11 @@ internal const val WEB_UI_HTML = """<!doctype html>
     });
   }
 
-  function refreshQueue() { api("/queue").then(renderQueue).catch(function () {}); }
+  function refreshQueue() {
+    api("/queue").then(renderQueue).catch(function (err) {
+      document.getElementById("queueList").textContent = "Couldn't read the queue: " + ((err && err.message) || "request failed");
+    });
+  }
 
   // ---- transport / avr controls ----
   document.getElementById("connectBtn").onclick = function () {
@@ -492,35 +532,46 @@ internal const val WEB_UI_HTML = """<!doctype html>
     if (e.key === "Enter") document.getElementById("connectBtn").click();
   });
 
-  document.getElementById("prevBtn").onclick = function () { post("/previous").then(refreshStatus); };
-  document.getElementById("nextBtn").onclick = function () { post("/next").then(refreshStatus); };
-  document.getElementById("stopBtn").onclick = function () { post("/stop").then(refreshStatus); };
+  document.getElementById("prevBtn").onclick = function () { act(post("/previous"), refreshStatus); };
+  document.getElementById("nextBtn").onclick = function () { act(post("/next"), refreshStatus); };
+  document.getElementById("stopBtn").onclick = function () { act(post("/stop"), refreshStatus); };
   document.getElementById("playPauseBtn").onclick = function () {
     var playing = lastStatus && lastStatus.playState === "play";
-    post(playing ? "/pause" : "/play").then(refreshStatus);
+    act(post(playing ? "/pause" : "/play"), refreshStatus);
   };
-  document.getElementById("muteBtn").onclick = function () { postQuery("/mute", { on: true }); };
-  document.getElementById("unmuteBtn").onclick = function () { postQuery("/mute", { on: false }); };
+  document.getElementById("muteBtn").onclick = function () { act(postQuery("/mute", { on: true }), refreshStatus); };
+  document.getElementById("unmuteBtn").onclick = function () { act(postQuery("/mute", { on: false }), refreshStatus); };
   document.getElementById("powerBtn").onclick = function () {
     var on = !(lastStatus && lastStatus.avrPower === "On");
-    postQuery("/power", { on: on }).then(refreshStatus);
+    act(postQuery("/power", { on: on }), refreshStatus);
   };
   document.getElementById("soundMode").onchange = function (e) {
-    postQuery("/soundmode", { mode: e.target.value }).then(refreshStatus);
+    act(postQuery("/soundmode", { mode: e.target.value }), refreshStatus);
   };
   document.getElementById("inputBtn").onclick = function () {
     var v = document.getElementById("inputMnemonic").value.trim();
     if (!v) return;
-    postQuery("/input", { mnemonic: v }).then(refreshStatus);
+    act(postQuery("/input", { mnemonic: v }), refreshStatus);
   };
   document.getElementById("bitPerfect").onchange = function (e) {
-    postQuery("/bitperfect", { policy: e.target.value }).then(refreshStatus);
+    act(postQuery("/bitperfect", { policy: e.target.value }), refreshStatus);
   };
   document.getElementById("volumeSlider").addEventListener("change", function (e) {
-    postQuery("/volume", { level: e.target.value });
+    volumeSending++;
+    act(postQuery("/volume", { level: e.target.value }).then(
+      function () { volumeSending--; releaseVolume(); },
+      function (err) { volumeSending--; releaseVolume(); throw err; }
+    ));
+  });
+  function releaseVolume() { if (volumeSending === 0) volumeHeld = false; }
+  // Dragged back to where it started, the slider never says "change". Later than the event, because
+  // "change" comes after it.
+  ["pointerup", "pointercancel", "touchend", "blur"].forEach(function (name) {
+    document.getElementById("volumeSlider").addEventListener(name, function () { setTimeout(releaseVolume, 100); });
   });
   document.getElementById("volumeLabel").textContent = document.getElementById("volumeSlider").value;
   document.getElementById("volumeSlider").addEventListener("input", function (e) {
+    volumeHeld = true;
     document.getElementById("volumeLabel").textContent = e.target.value;
   });
   document.getElementById("forgetBtn").onclick = function () {
@@ -568,12 +619,21 @@ internal const val WEB_UI_HTML = """<!doctype html>
       fetchBrowseLevel();
     });
     getQuery("/browse", params).then(function (res) {
+      // A slower answer for a folder since left must not replace the one now open.
+      if (level !== browseStack[browseStack.length - 1]) return;
       // The server resolves an omitted sid to the auto-detected library root - remember it on the
       // breadcrumb entry so navigating back here (or "Play all") doesn't have to re-resolve it.
       level.sid = res.sid;
       level.cid = res.cid;
       renderBrowseList(res.items, res.sid, res.cid);
+      if (res.truncated) {
+        var note = document.createElement("div");
+        note.className = "muted";
+        note.textContent = "Showing the first " + res.items.length + ". Open this folder in the app to see the rest.";
+        document.getElementById("browseList").appendChild(note);
+      }
     }).catch(function () {
+      if (level !== browseStack[browseStack.length - 1]) return;
       document.getElementById("browseList").textContent = "Couldn't load this folder.";
     });
   }
@@ -623,13 +683,13 @@ internal const val WEB_UI_HTML = """<!doctype html>
         playBtn.className = "small";
         playBtn.textContent = "Play";
         playBtn.onclick = function () {
-          postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "PlayNow" })).then(function () { selectTab("now"); refreshStatus(); });
+          act(postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "PlayNow" })), function () { selectTab("now"); refreshStatus(); });
         };
         var addBtn = document.createElement("button");
         addBtn.className = "small";
         addBtn.textContent = "+";
         addBtn.onclick = function () {
-          postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "AddToEnd" }));
+          act(postQuery("/browse/queue", browseLevelParams(sid, item.cid || cid, { mid: item.mid, criteria: "AddToEnd" })));
         };
         // Play this track and the rest of the folder after it. The level's own cid, not the
         // track's: the server re-reads the level to find what comes after.
@@ -664,7 +724,7 @@ internal const val WEB_UI_HTML = """<!doctype html>
     renderCrumb("filesCrumb", crumbStack, function (i) { loadFiles(crumbStack[i].path); });
     document.getElementById("filesList").textContent = "Loading...";
     getQuery("/smb", { path: path }).then(function (entries) {
-      renderFilesList(entries, path);
+      if (path === filesPath) renderFilesList(entries, path);
     }).catch(function () {
       document.getElementById("filesList").textContent = "Couldn't list this folder. Check the SMB share is configured.";
     });
@@ -718,7 +778,11 @@ internal const val WEB_UI_HTML = """<!doctype html>
       showApp();
       renderStatus(s);
       startPolling();
-    }).catch(function () {});
+    }).catch(function (err) {
+      // With a receiver that is off, the password may still be right: say what is wrong, and leave
+      // the way back in open, instead of a blank page.
+      if (!err || err.message !== "unauthorized") showGate((err && err.message) || "Couldn't connect.");
+    });
   }
 
   init();

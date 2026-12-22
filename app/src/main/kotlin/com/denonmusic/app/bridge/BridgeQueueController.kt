@@ -1,13 +1,17 @@
 package com.denonmusic.app.bridge
 
+import com.denonmusic.app.player.BridgeTransport
 import com.denonmusic.heos.HeosConnectionState
 import com.denonmusic.heos.HeosSession
+import com.denonmusic.heos.PlayState
 import com.denonmusic.heos.RepeatMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +20,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -34,7 +39,7 @@ import javax.inject.Singleton
 class BridgeQueueController @Inject constructor(
     private val heosSession: HeosSession,
     private val smbBridgeService: SmbBridgeService,
-) {
+) : BridgeTransport {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(BridgeQueueState())
@@ -52,7 +57,13 @@ class BridgeQueueController @Inject constructor(
      * began. A track legitimately playing to completion takes far longer than this window, so `stop`
      * events inside it are the receiver's own transition noise, not a real end-of-track.
      */
-    private var currentTrackStartedAtMs: Long = 0L
+    @Volatile private var currentTrackStartedAtMs: Long = 0L
+
+    /** See [stopRequested]. Without it, Stop on a bridge queue skipped to its next track instead. */
+    @Volatile private var stoppedByUser = false
+
+    /** Counts [playCurrent] calls, to tell whether another item was started in the meantime. */
+    private val playsStarted = AtomicInteger()
 
     init {
         scope.launch {
@@ -73,15 +84,27 @@ class BridgeQueueController @Inject constructor(
         if (before.currentIndex == -1 && _state.value.currentIndex == 0) playCurrent()
     }
 
+    override val isActive: Boolean get() = _state.value.currentItem != null
+
+    override fun stopRequested() {
+        stoppedByUser = isActive
+    }
+
+    override fun stopFailed() {
+        stoppedByUser = false
+    }
+
+    override fun restart() = playCurrent()
+
     fun playAt(index: Int) {
         if (index !in _state.value.items.indices) return
         _state.update { it.copy(currentIndex = index, currentFormatInfo = null, currentArtwork = null) }
         playCurrent()
     }
 
-    fun next() = stepAndPlay { BridgeQueueLogic.next(it) }
+    override fun next() = stepAndPlay { BridgeQueueLogic.next(it) }
 
-    fun previous() = stepAndPlay { BridgeQueueLogic.previous(it) }
+    override fun previous() = stepAndPlay { BridgeQueueLogic.previous(it) }
 
     fun removeAt(index: Int) {
         _state.update { BridgeQueueLogic.removeAt(it, index) }
@@ -138,12 +161,30 @@ class BridgeQueueController @Inject constructor(
                 val isRealStop = frame.eventName == "player_state_changed" &&
                     frame.attributes["state"] == "stop" &&
                     System.currentTimeMillis() - currentTrackStartedAtMs >= STOP_TRANSITION_GUARD_MS
-                if (isRealStop) advance()
+                if (!isRealStop || stoppedByUser) return@collect
+                val ended = playsStarted.get()
+                // Stop or a skip can be pressed while that is being asked, and has then dealt with it.
+                if (isStillStopped() && !stoppedByUser && playsStarted.get() == ended) advance()
             }
         }
     }
 
+    /**
+     * Something else starting on the receiver - a HEOS queue, from this app or another - stops the
+     * stream too. Asking a moment later tells that from a track that ended, which leaves it stopped;
+     * no answer counts as ended, so that a queue isn't cut short by one lost reply.
+     */
+    private suspend fun isStillStopped(): Boolean {
+        delay(STOP_CONFIRM_DELAY_MS)
+        val pid = heosSession.lastKnownPid ?: return true
+        val state = runCatching { heosSession.heosClient?.getPlayState(pid) }.getOrNull()
+        currentCoroutineContext().ensureActive()
+        return state == null || state == PlayState.Stop
+    }
+
     private fun playCurrent() {
+        stoppedByUser = false
+        playsStarted.incrementAndGet()
         playJob?.cancel()
         val item = _state.value.currentItem ?: return
         // Cleared up front so a retry that fails the same way is still a change anyone watching sees.
@@ -183,5 +224,6 @@ class BridgeQueueController @Inject constructor(
 
     private companion object {
         const val STOP_TRANSITION_GUARD_MS = 4_000L
+        const val STOP_CONFIRM_DELAY_MS = 300L
     }
 }

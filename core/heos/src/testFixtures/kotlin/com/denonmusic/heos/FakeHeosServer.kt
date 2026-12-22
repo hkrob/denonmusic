@@ -17,9 +17,12 @@ import kotlin.concurrent.thread
  * `heos://group/command` prefix of the incoming line and are handed the full line so they can echo
  * the SEQUENCE argument back, exactly as a receiver does.
  */
-class FakeHeosServer : Closeable {
+class FakeHeosServer(
+    address: InetAddress = InetAddress.getLoopbackAddress(),
+    port: Int = 0,
+) : Closeable {
 
-    private val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+    private val server = ServerSocket(port, 8, address)
     private val clients = CopyOnWriteArrayList<Socket>()
     private val responders = LinkedHashMap<String, (String) -> List<String>>()
 

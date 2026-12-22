@@ -53,6 +53,25 @@ internal fun leInt(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset + 3].toInt() and 0xFF) shl 24)
 
 /** [InputStream.read] can return short reads even mid-stream; loop to fill [buffer] or hit EOF. */
+/**
+ * Moves [count] bytes on without holding them: the thing being passed over is often megabytes of
+ * embedded art, sized by a field in the file, and not worth an allocation that can fail. False if the
+ * stream ended first. (`InputStream.skipNBytes` needs a newer API level than this project's minSdk.)
+ */
+internal fun skipFully(input: InputStream, count: Long): Boolean {
+    var remaining = count
+    while (remaining > 0) {
+        val skipped = input.skip(remaining)
+        if (skipped <= 0) {
+            if (input.read() == -1) return false
+            remaining--
+        } else {
+            remaining -= skipped
+        }
+    }
+    return true
+}
+
 internal fun readFully(input: InputStream, buffer: ByteArray): Int {
     var total = 0
     while (total < buffer.size) {

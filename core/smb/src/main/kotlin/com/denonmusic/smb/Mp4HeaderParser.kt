@@ -9,10 +9,8 @@ import java.io.InputStream
  * `ec-3` (Enhanced AC-3 with the JOC extension) or `ac-4`.
  *
  * Sequential, forward-skip only, matching this project's other header parsers and the bounded prefix
- * [SmbOverlay] hands them - not the whole file. Apple's own encoders (and every Atmos rip encountered
- * so far) write `moov` before `mdat`, so this reaches the sample description well inside that budget
- * in practice; a file muxed the other way around (`mdat` first, `moov` at the end) returns null once
- * the byte budget runs out, same as any other parser hitting content it can't make sense of.
+ * [SmbOverlay] hands them - not the whole file. Only bytes actually read count towards that prefix, so
+ * a file muxed with `mdat` first and `moov` at the end is found too: `mdat` is skipped, not read.
  *
  * Takes the first `trak`'s `stsd` entry without checking its `hdlr` handler type, so a file with a
  * video track ordered before the audio track would misparse - out of scope for what this project
@@ -159,19 +157,5 @@ object Mp4HeaderParser {
         var result = 0L
         for (i in 0 until 8) result = (result shl 8) or (bytes[offset + i].toLong() and 0xFF)
         return result
-    }
-
-    private fun skipFully(input: InputStream, count: Long): Boolean {
-        var remaining = count
-        while (remaining > 0) {
-            val skipped = input.skip(remaining)
-            if (skipped <= 0) {
-                if (input.read() == -1) return false
-                remaining--
-            } else {
-                remaining -= skipped
-            }
-        }
-        return true
     }
 }

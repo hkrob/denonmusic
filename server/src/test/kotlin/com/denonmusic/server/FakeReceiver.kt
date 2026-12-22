@@ -16,6 +16,7 @@ class FakeReceiver : Closeable {
     init {
         heos.onSuccess("system/register_for_change_events")
         heos.onSuccess("system/heart_beat")
+        heos.onSuccess("player/get_play_state", message = "pid=7&state=pause")
         heos.onSuccess("player/get_players", payload = """[{"name":"AVR","pid":"7","model":"Denon AVR-X4500H"}]""")
         heos.onSuccess(
             "browse/get_music_sources",
@@ -75,7 +76,13 @@ class FakeReceiver : Closeable {
     companion object {
         const val TOKEN = "test-token"
         private val QUIET =
-            setOf("system/register_for_change_events", "system/heart_beat", "player/get_players", "player/get_queue")
+            setOf(
+                "system/register_for_change_events",
+                "system/heart_beat",
+                "player/get_players",
+                "player/get_queue",
+                "player/get_play_state",
+            )
 
         fun track(name: String, mid: String, artist: String = "", album: String = "") =
             """{"container":"no","playable":"yes","type":"song","name":"$name","mid":"$mid","artist":"$artist","album":"$album"}"""

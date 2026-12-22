@@ -56,6 +56,18 @@ import java.util.Locale
  * a release with no matching entry - see `.github/workflows/README-release.md`.
  */
 private val CHANGELOG = listOf(
+    "0.1.39" to listOf(
+        "Fixed: swiping several tracks out of the queue quickly could remove the wrong ones.",
+        "The queue shows up to 1,000 tracks instead of the first 50.",
+        "Play starts a stopped queue from every screen, the notification and the web page.",
+        "A brief connection dropout no longer blanks the screen or ends the notification.",
+        "Holding a volume key or dragging the volume slider no longer lags behind.",
+        "The media notification has a Previous button.",
+        "In Browse, Back goes up one folder, and a folder that fails to load says so.",
+        "Search finds titles containing % and _ as written.",
+        "MP3s with very large artwork, and some MP4s, now show their audio format.",
+        "Web page: longer folders, errors are shown, and a slow receiver no longer blocks it.",
+    ),
     "0.1.38" to listOf(
         "Fixed: an automatic update could close the app while you were using it, drop the lock-screen " +
             "controls mid-song, or lose a library index part-way. Updates now wait until you've left " +

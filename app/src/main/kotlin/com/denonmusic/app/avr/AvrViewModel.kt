@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -51,15 +52,13 @@ class AvrViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val saved = settings.settings.first()
-            _uiState.value = _uiState.value.copy(
-                bitPerfectPolicy = bitPerfectPolicyController.storedPolicy(),
-                inputMnemonic = saved.avrInputMnemonic,
-            )
+            val policy = bitPerfectPolicyController.storedPolicy()
+            _uiState.update { it.copy(bitPerfectPolicy = policy, inputMnemonic = saved.avrInputMnemonic) }
             saved.avrHost?.let { session.start(it) }
         }
         viewModelScope.launch {
             session.state.collectLatest { state ->
-                _uiState.value = _uiState.value.copy(connection = state)
+                _uiState.update { it.copy(connection = state) }
                 if (state is AvrConnectionState.Connected) {
                     refresh()
                     subscribeToEvents()
@@ -71,14 +70,24 @@ class AvrViewModel @Inject constructor(
     fun refresh() {
         val client = session.avrClient ?: return
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                powerState = runCatching { client.powerState() }.getOrNull(),
-                inputSource = runCatching { client.inputSource() }.getOrNull(),
-                soundMode = runCatching { client.soundMode() }.getOrNull(),
-                signalType = runCatching { client.signalType() }.getOrNull(),
-                sampleRateKhz = runCatching { client.sampleRateKhz() }.getOrNull(),
-                outputChannels = runCatching { client.outputChannels() }.getOrDefault(emptyList()),
-            )
+            // Read first, applied together after: these take seconds between them, and whatever the
+            // event stream reports meanwhile must not be put back to how it was before.
+            val power = runCatching { client.powerState() }.getOrNull()
+            val input = runCatching { client.inputSource() }.getOrNull()
+            val mode = runCatching { client.soundMode() }.getOrNull()
+            val signal = runCatching { client.signalType() }.getOrNull()
+            val rate = runCatching { client.sampleRateKhz() }.getOrNull()
+            val channels = runCatching { client.outputChannels() }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    powerState = power ?: it.powerState,
+                    inputSource = input ?: it.inputSource,
+                    soundMode = mode ?: it.soundMode,
+                    signalType = signal,
+                    sampleRateKhz = rate,
+                    outputChannels = channels,
+                )
+            }
         }
     }
 
@@ -95,13 +104,13 @@ class AvrViewModel @Inject constructor(
         eventsJob = viewModelScope.launch {
             events.collect { line ->
                 PowerState.fromWire(line)?.let { power ->
-                    _uiState.value = _uiState.value.copy(powerState = power)
+                    _uiState.update { it.copy(powerState = power) }
                 }
                 SoundMode.fromWire(line)?.let { mode ->
-                    _uiState.value = _uiState.value.copy(soundMode = mode)
+                    _uiState.update { it.copy(soundMode = mode) }
                 }
                 if (line.startsWith("SI")) {
-                    _uiState.value = _uiState.value.copy(inputSource = line.removePrefix("SI"))
+                    _uiState.update { it.copy(inputSource = line.removePrefix("SI")) }
                 }
                 // The AVR-X4500H probed for this project free-runs this exact CV.../CVEND shape
                 // unprompted roughly once a second (confirmed by raw probe - see docs/local-setup.md).
@@ -110,7 +119,7 @@ class AvrViewModel @Inject constructor(
                 // receiver's own broadcast and clobbering a good result with a half-read one.
                 when {
                     line.startsWith("CVEND") -> {
-                        _uiState.value = _uiState.value.copy(outputChannels = liveOutputChannels.toList())
+                        _uiState.update { it.copy(outputChannels = liveOutputChannels.toList()) }
                         liveOutputChannels.clear()
                     }
                     line.startsWith("CV") -> liveOutputChannels += AvrClient.parseChannelLine(line)
@@ -124,7 +133,7 @@ class AvrViewModel @Inject constructor(
         val next = if (_uiState.value.powerState == PowerState.On) PowerState.Standby else PowerState.On
         viewModelScope.launch {
             runCatching { if (next == PowerState.On) client.powerOn() else client.powerStandby() }
-                .onSuccess { _uiState.value = _uiState.value.copy(powerState = next) }
+                .onSuccess { _uiState.update { it.copy(powerState = next) } }
         }
     }
 
@@ -132,7 +141,7 @@ class AvrViewModel @Inject constructor(
         val client = session.avrClient ?: return
         viewModelScope.launch {
             runCatching { client.selectInput(mnemonic) }
-                .onSuccess { _uiState.value = _uiState.value.copy(inputSource = mnemonic) }
+                .onSuccess { _uiState.update { it.copy(inputSource = mnemonic) } }
         }
     }
 
@@ -140,7 +149,7 @@ class AvrViewModel @Inject constructor(
         val client = session.avrClient ?: return
         viewModelScope.launch {
             runCatching { client.setSoundMode(mode) }
-                .onSuccess { _uiState.value = _uiState.value.copy(soundMode = mode) }
+                .onSuccess { _uiState.update { it.copy(soundMode = mode) } }
         }
     }
 
@@ -154,7 +163,7 @@ class AvrViewModel @Inject constructor(
         val client = session.avrClient
         viewModelScope.launch {
             bitPerfectPolicyController.persistAndApply(client, policy)
-            _uiState.value = _uiState.value.copy(bitPerfectPolicy = policy)
+            _uiState.update { it.copy(bitPerfectPolicy = policy) }
         }
     }
 
@@ -167,10 +176,10 @@ class AvrViewModel @Inject constructor(
      */
     fun rebootReceiver() {
         val client = heosSession.heosClient ?: return
-        _uiState.value = _uiState.value.copy(isRebooting = true)
+        _uiState.update { it.copy(isRebooting = true) }
         viewModelScope.launch {
             runCatching { client.reboot() }
-            _uiState.value = _uiState.value.copy(isRebooting = false)
+            _uiState.update { it.copy(isRebooting = false) }
         }
     }
 }
