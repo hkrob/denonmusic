@@ -18,6 +18,9 @@ Read `.github/workflows/README-release.md` first. The changelog entry in `AboutS
 
 ## Server deploy (`:server`, container `denonmusic-server`)
 `ssh unraid` reaches the Docker host. There the repo is at `/mnt/user/appdata/claude-code-projects/dev/android/denonmusic`.
-- Build: `docker build -f server/Dockerfile -t denonmusic-server:local .` Then `docker inspect` the running container and recreate it with the same arguments (port 8901, data in `/mnt/user/appdata/denonmusic-server`).
+- That checkout may be on another branch and several releases behind. Before building, fetch and confirm that `versionName` in the source directory's `app/build.gradle.kts` matches the release being deployed. If it doesn't, leave the checkout alone and build from a clean worktree of the release branch under `/workspace/dev` (on the host: `/mnt/user/appdata/claude-code-projects/dev/...`).
+- Each build overwrites the `:local` tag, so first tag the running image `denonmusic-server:pre-<new version>`.
+- Build: `docker build -f server/Dockerfile -t denonmusic-server:local .` Then `docker inspect` the running container, stop it, rename it `denonmusic-server-old`, and create the new one with the same arguments (port 8901, data in `/mnt/user/appdata/denonmusic-server`).
+- Check the new container with read-only requests: it is healthy, its settings match, a request without the token is refused, and an authenticated search returns results. Then remove `denonmusic-server-old` and keep the `pre-` image for rollback.
 - Its API token lives in the container's environment and Unraid template. Read it there when needed; never print it or write it into the repo.
 - The audio-path invariant applies to the server too: no bridge.

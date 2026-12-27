@@ -24,3 +24,6 @@ description: Load before building, testing or linting denonmusic, when Gradle or
 - A test asserting on a fire-and-forget send must wait for it with `AvrClientTest.awaitReceived`. `send()` returns once the bytes are written, not once the fake server has read them.
 - **The now-playing notification appears in the system media panel, not the notification list.** On One UI that's the bottom of the second pull-down. Before "fixing" it, check `dumpsys notification`, `dumpsys media_session` and the app's Settings -> NOTIFICATION row.
 - Comments explain why, at the density of the surrounding code.
+
+## Testing on the emulator
+- The debug app saved on the emulator may have the real receiver as its host, so taps and media keys can change playback or volume on real hardware. To test without it, run a scripted fake receiver on loopback and add a NAT rule inside the emulator that redirects the receiver's address to it. Leave the app's settings unchanged. See the 2026-12-22 entry in `docs/local-setup.md`.
